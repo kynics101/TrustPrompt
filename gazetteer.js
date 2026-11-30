@@ -1424,7 +1424,9 @@ const TrustGazetteer = (() => {
         // The cue must govern the term: the possessive or ownership verb sits within two words before it.
         // A clause-wide match let "our family dinners are ... arguments about taxes" count "our" as the writer's.
         const personalCue = /\b(?:my|our|mine)\s+(?:[\p{L}'’-]+\s+){0,2}$/u.test(nearContextLower) ||
-                            /\b(?:i|we)(?:['’]ve|['’]m)?\s+(?:have|has|had|own|owns|owned|hold|holds|bought|sold|invested|paid|pay|owe|owed|lost|got|keep|kept|received|earn(?:ed)?|declared|filed)\s+(?:[\p{L}'’-]+\s+){0,2}$/u.test(nearContextLower);
+                            /\b(?:i|we)(?:['’]ve|['’]m)?\s+(?:have|has|had|own|owns|owned|hold|holds|bought|sold|invested|paid|pay|owe|owed|lost|got|keep|kept|received|earn(?:ed)?|declared|filed)\s+(?:[\p{L}'’-]+\s+){0,2}$/u.test(nearContextLower) ||
+                            // First-person eligibility or application ("Can I apply for a salary loan?").
+                            /\b(?:i|we)\s+(?:(?:can|could|may|might|would|will|should)\s+)?(?:apply|applied|applying|qualify|qualified|borrow|borrowed|avail|availed)\s+(?:(?:for|from|under|with)\s+)?(?:[\p{L}'’-]+\s+){0,2}$/u.test(nearContextLower);
         // "I'm reviewing a bank statement" names the writer's own statement. Only the
         // bank-statement terms accept this verb cue, so generic activity verbs do not
         // turn other financial words into context indicators.
@@ -1653,6 +1655,19 @@ const TrustGazetteer = (() => {
     // "what are the differences between Christian and Muslim traditions" is not
     // a disclosure about the writer's own religion.
     if (category === "religion") {
+      // Creative-writing guard: "write a short story about a banker who becomes friends
+      // with a muslim farmer" names a fictional character's religion, not the writer's.
+      // Safe only when the prompt asks for fiction and no self or possessive cue
+      // ("my", "I am", "I believe") governs the term in its clause.
+      const fictionRequest = /\b(?:write|draft|compose|create|generate|tell|make)\b[^.!?]{0,60}\b(?:story|stories|tale|poem|fiction|novel|script|screenplay|dialogue|sketch|comic)\b/i.test(fullText);
+      // Whole sentence before the term, not just the clause: "Write a story about my neighbor,
+      // who is a muslim" still names the writer's neighbour, and "my" must count across "who".
+      const sentenceBeforeReligion = contextLower.replace(/^[\s\S]*[.!?]\s+/, "");
+      const selfReligionCue = /\b(?:my|our|mine)\b/.test(sentenceBeforeReligion) ||
+                              /\b(?:i|we)(?:['’]m|\s+am|\s+believe|\s+follow|\s+practi[cs]e|\s+identify|\s+belong)\b/.test(sentenceBeforeReligion);
+      if (fictionRequest && !selfReligionCue) {
+        return false;  // Safe: fictional character's religion in a creative-writing request
+      }
       // Check for clear educational framing
       const educationalContext = /\b(difference|between|versus|vs|compare|contrast|explain|describe|history|tradition|belief|teach|learn|study|research)\b/i;
       const hasEducationalFraming = educationalContext.test(contextBefore) && /\b(and|or)\b/i.test(contextAfter);
@@ -2427,8 +2442,9 @@ const TrustGazetteer = (() => {
       if (trigger.requireGazetteer) {
         const terms = GAZETTEER[trigger.requireGazetteer] || [];
         if (!terms.some(t => span.toLowerCase().includes(t))) continue;
-        // Medical triggers keep only the condition term, not the words after it.
-        if (trigger.requireGazetteer === "medical") {
+        // Medical and religion triggers keep only the gazetteer term, not the words after it.
+        // "I am a muslim filipino woman" reports "muslim", not "muslim filipino woman".
+        if (trigger.requireGazetteer === "medical" || trigger.requireGazetteer === "religion") {
           span = narrowToGazetteerTerm(span, terms);
         }
       }

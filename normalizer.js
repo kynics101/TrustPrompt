@@ -216,9 +216,12 @@ const TrustNormalizer = (() => {
   // Prepares text for Path C (Compromise.js NLP).
   // Goal: Well-formed English prose with sentence boundaries clear.
 
-  function normalizePath_C(raw) {
-    if (!raw || typeof raw !== "string") return "";
-    
+  // The pipeline itself. It also records which words step 6 capitalised (the first letter of the text and the first letter after . ! ?): a
+  // word that the normalizer capitalised is a word the writer typed in lower case. Callers: normalizePath_C (keeps the record in .lastBreaks)
+  // and pathCCasedWords (returns the record without touching any shared state).
+  function runPathC(raw) {
+    if (!raw || typeof raw !== "string") return { out: "", pairs: new Set(), cased: new Set() };
+
     let text = sharedLayer(raw);
     
     // Step 1: Extract code blocks (CRITICAL - Compromise shouldn't parse them)
@@ -258,9 +261,11 @@ const TrustNormalizer = (() => {
     
     // Step 6: Ensure correct sentence case
     // Capitalize first letter
-    text = text.replace(/^(\p{Ll})/u, c => c.toUpperCase());
+    const _cased = new Set();
+    const noteCased = (str, at) => { const m = /^[\p{L}\p{M}'’-]+/u.exec(str.slice(at)); if (m) _cased.add(m[0].toLowerCase()); };
+    text = text.replace(/^(\p{Ll})/u, (_, c, off, whole) => { noteCased(whole, off); return c.toUpperCase(); });
     // Capitalize after sentence punctuation
-    text = text.replace(/([.!?]\s+)(\p{Ll})/gu, (_, p, l) => p + l.toUpperCase());
+    text = text.replace(/([.!?]\s+)(\p{Ll})/gu, (_, p, l, off, whole) => { noteCased(whole, off + p.length); return p + l.toUpperCase(); });
     // Restore standalone "I"
     text = text.replace(/\bi\b/g, "I");
 
@@ -273,9 +278,17 @@ const TrustNormalizer = (() => {
 
     text = text.trim();
 
-    normalizePath_C.lastBreaks = { out: text, pairs: _brkPairs };
-    return text;
+    return { out: text, pairs: _brkPairs, cased: _cased };
   }
+
+  function normalizePath_C(raw) {
+    const r = runPathC(raw);
+    normalizePath_C.lastBreaks = { out: r.out, pairs: r.pairs, cased: r.cased };
+    return r.out;
+  }
+
+  // The words (lower case) that the sentence-case step capitalised in a raw text. The scanner passes them to the detector with the text.
+  function pathCCasedWords(raw) { return runPathC(raw).cased; }
 
   // ── BACKWARD COMPATIBLE PUBLIC API ────────────────────────────────────────────
 
@@ -317,7 +330,7 @@ const TrustNormalizer = (() => {
   // Build stamp: a short hash of the normalizer functions, for the console line printed at scan start.
   function buildId() {
     let h = 0x811c9dc5;
-    for (const fn of [sharedLayer, normalizePath_A, normalizePath_B, normalizePath_C, pathCBreakPairs]) {
+    for (const fn of [sharedLayer, normalizePath_A, normalizePath_B, normalizePath_C, runPathC, pathCBreakPairs]) {
       const src = String(fn);
       for (let i = 0; i < src.length; i++) { h ^= src.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
     }
@@ -331,6 +344,7 @@ const TrustNormalizer = (() => {
     normalizePath_B,
     normalizePath_C,
     pathCBreakPairs,
+    pathCCasedWords,
     buildId
   };
 

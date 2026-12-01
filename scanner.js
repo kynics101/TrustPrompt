@@ -1680,10 +1680,52 @@ const TrustScanner = (() => {
     return false;
   }
 
+  // ── Third-person "<title> at <organization>" with no anchor (console-only) ─────
+  // "The Operations Supervisor at Petron said the depot will reopen": no first person, no named person next to the pair. Both the title and the
+  // organization stay in the console; they are not scored and not listed in the panel. Kept when ANY mention of the organization has an anchor:
+  // a first-person word in its sentence, a detected person anywhere in the prompt, or a labeled record field; and the own-credential organization
+  // (PhilHealth, Visa, GitHub ...) is never affected. Every mention of the organization must be a "<title> at/with/of/for <organization>" pair.
+  const UNANCHORED_FIRST_PERSON_RE = /\b(?:i|i['’]m|i['’]ve|i['’]d|i['’]ll|me|my|mine|myself|we|we['’]re|we['’]ve|our|ours)\b/i;
+  // Returns the job findings that make an organization finding a third-person title + organization pair with no anchor, or null.
+  function unanchoredTitleOrgJobs(f, fullText, findings) {
+    if (!f || f.patternId !== "nlp_organization" || !f.rawMatch || f.extractionMethod === "own_credential_org" || !fullText || !Array.isArray(findings)) return null;
+    const jobs = findings.filter(j => j.patternId === "nlp_job_title" && j.rawMatch && j.rawMatch.trim());
+    if (jobs.length === 0) return null;
+    if (isRecordFieldValue(fullText, f.rawMatch, RECORD_ORG_LABEL_RE)) return null;
+    const lower = fullText.toLowerCase(), needle = f.rawMatch.trim().toLowerCase();
+    const people = findings.filter(p => PERSON_NAME_IDS.has(p.patternId) && p.rawMatch && p.rawMatch.trim()).map(p => p.rawMatch.trim().toLowerCase());
+    const matched = new Set();
+    for (let i = lower.indexOf(needle); i !== -1; i = lower.indexOf(needle, i + 1)) {
+      const [a, b] = linkSentenceBounds(fullText, i);
+      const here = jobs.filter(j => {
+        const jl = j.rawMatch.trim().toLowerCase(), k = lower.lastIndexOf(jl, i);
+        return k >= a && /^\s*(?:at|with|of|for)\s+(?:the\s+)?$/.test(lower.slice(k + jl.length, i));
+      });
+      if (!here.length) return null;
+      const sentence = fullText.slice(a, b);
+      if (UNANCHORED_FIRST_PERSON_RE.test(sentence) || people.length > 0) return null;   // a first-person word in the sentence, or a named person anywhere in the prompt ("Who is Lars Eriksson? He is the CEO of ...")
+      here.forEach(j => matched.add(j));
+    }
+    return matched.size ? [...matched] : null;
+  }
+  function isUnanchoredTitleOrg(f, fullText, findings) { return !!unanchoredTitleOrgJobs(f, fullText, findings); }
+  // the title of such a pair is console-only too (even when the detector tagged it as attributed: "He works as a rider for Lazada")
+  function isUnanchoredTitleJob(j, fullText, findings) {
+    if (!j || j.patternId !== "nlp_job_title" || !Array.isArray(findings)) return false;
+    if (!findings.some(o => o.patternId === "nlp_organization" && (unanchoredTitleOrgJobs(o, fullText, findings) || []).includes(j))) return false;
+    // every sentence that holds the title must itself be free of a first-person word
+    const lower = fullText.toLowerCase(), needle = j.rawMatch.trim().toLowerCase();
+    for (let i = lower.indexOf(needle); i !== -1; i = lower.indexOf(needle, i + 1)) {
+      const [a, b] = linkSentenceBounds(fullText, i);
+      if (UNANCHORED_FIRST_PERSON_RE.test(fullText.slice(a, b))) return false;
+    }
+    return true;
+  }
+
   function isScorable(f, fullText, findings) {
     if ((BASE_SCORES[f.patternId] ?? 0) <= 0) return false;
-    if (f.patternId === "nlp_job_title") return f.attributed === true || isRecordFieldValue(fullText, f.rawMatch, RECORD_JOB_LABEL_RE) || isLinkedToPersonName(fullText, f, findings);
-    if (f.patternId === "nlp_organization") return isAttributedOrganization(fullText, f.rawMatch) || isRecordFieldValue(fullText, f.rawMatch, RECORD_ORG_LABEL_RE) || isLinkedToPersonName(fullText, f, findings);
+    if (f.patternId === "nlp_job_title") return !isUnanchoredTitleJob(f, fullText, findings) && (f.attributed === true || isRecordFieldValue(fullText, f.rawMatch, RECORD_JOB_LABEL_RE) || isLinkedToPersonName(fullText, f, findings));
+    if (f.patternId === "nlp_organization") return !isUnanchoredTitleOrg(f, fullText, findings) && (isAttributedOrganization(fullText, f.rawMatch) || isRecordFieldValue(fullText, f.rawMatch, RECORD_ORG_LABEL_RE) || isLinkedToPersonName(fullText, f, findings));
     if (PERSONAL_ATTRIBUTE_IDS.has(f.patternId)) return isAttributedPersonalAttribute(fullText, f);
     return true;
   }
@@ -4889,7 +4931,7 @@ const TrustScanner = (() => {
           // Run linguistic detector (compromise.js only)
           // TrustLinguisticDetector.scan() returns findings array directly
           console.log(`[TrustPrompt/scanner] DEBUG: TrustLinguisticDetector.scan is available, calling it...`);
-          pathCFindings = TrustLinguisticDetector.scan(textNLP, { breaks: (TrustNormalizer.pathCBreakPairs ? TrustNormalizer.pathCBreakPairs(rawText) : null) });
+          pathCFindings = TrustLinguisticDetector.scan(textNLP, { breaks: (TrustNormalizer.pathCBreakPairs ? TrustNormalizer.pathCBreakPairs(rawText) : null), cased: (TrustNormalizer.pathCCasedWords ? TrustNormalizer.pathCCasedWords(rawText) : null) });
           
           // Mark all PATH C findings with origin
           pathCFindings.forEach(f => { f.origin = 'pathC'; });
@@ -4953,10 +4995,12 @@ const TrustScanner = (() => {
       // A job title that is not scored (not first-person and not a labeled record field, see isScorable) is NOT listed in the in-page
       // panel or the side panel; it stays in the console with the reason. The score and risk level were computed above and are not
       // touched by this filter.
-      const consoleOnly = findings.filter(f => f.patternId === "nlp_job_title" && !isScorable(f, rawText, findings));
+      const consoleOnly = findings.filter(f => (f.patternId === "nlp_job_title" && !isScorable(f, rawText, findings)) || isUnanchoredTitleOrg(f, rawText, findings));
       if (consoleOnly.length > 0) {
         console.log("[TrustPrompt/scanner] CONSOLE ONLY (not listed in the panel): " + consoleOnly.map(f =>
-          `${f.patternId}:${f.rawMatch} (job title is not first-person, a labeled record field, or linked to a personal name)`).join("; "));
+          f.patternId === "nlp_job_title"
+            ? `${f.patternId}:${f.rawMatch} (job title is not first-person, a labeled record field, or linked to a personal name)`
+            : `${f.patternId}:${f.rawMatch} (third-person title + organization with no first-person word and no named person)`).join("; "));
       }
       const panelFindings = findings.filter(f => !consoleOnly.includes(f));
 

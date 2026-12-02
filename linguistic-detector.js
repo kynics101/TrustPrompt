@@ -888,6 +888,9 @@ const TrustLinguisticDetector = (() => {
   const G_B_FIRST_WORD_CUES = new Set(['dear', 'hi', 'hello', 'hey', 'greetings', 'thanks', 'cheers', 'regards', 'sincerely']);
   function standaloneHasNameEvidence(text, start, candidate) {
     const words = candidate.split(/\s+/);
+    // Round 6: right after a header label ('From:', 'To:') a run is not a name when one of its words is an organization head, a job, a place, a non-name word or an ordinary noun ending ('Human Resources', 'All Staff')
+    if (R5_HEADER_BEFORE_RE.test(text.slice(Math.max(0, start - 50), start).replace(/\.?\s*$/, ' ')) && words.some(w => { const lw = w.toLowerCase(); return RUN_ORG_HEAD_WORDS.has(lw) || STRONG_ORG_HEAD_WORDS.has(lw) || NON_NAME_WORDS.has(lw) || EXTENSIVE_JOB_TITLES.has(lw) || isPlaceOrOrgWord(w) ||
+      /(?:ment|tion|sion|ness|ity|ance|ence|ship|ism|ing|ics|ies|ers|ors|ces|ses)$/i.test(w); })) return false;
     if (words.some(w => isKnownNameWord(w) || nameHasPersonTag(isolatedNameTags(w)))) return true;                          // (a)
     if (/^(?:\p{Lu}\.\s*)+\p{Lu}/u.test(candidate)) return true;                                                             // (c)
     // normalizePath_C may have put a period before the capital ("ask. Chidinma Okoro"); it is not a sentence end for this purpose
@@ -1266,7 +1269,8 @@ const TrustLinguisticDetector = (() => {
     const one = new RegExp(String.raw`(${NAME_WORD})${NAME_RB}`, 'uy'), sep = /\s*(?:,|;|&|\band\b)\s*/iy;
     const have = new Set(findings.filter(f => f.patternId === 'nlp_person_name' && f.rawMatch).map(f => f.rawMatch.toLowerCase()));
     const ok = w => { const lw = w.toLowerCase(); return !R5_LABEL_WORDS.has(lw) && !NON_NAME_WORDS.has(lw) && !EXTENSIVE_JOB_TITLES.has(lw) && !isPlaceOrOrgWord(w) && !RUN_ORG_HEAD_WORDS.has(lw) && !STRONG_ORG_HEAD_WORDS.has(lw) &&
-      !(isOrdinaryNonNameWord(w) && !nameHasPersonTag(isolatedNameTags(w)) && !isKnownNameWord(w)); };
+      !(isOrdinaryNonNameWord(w) && !nameHasPersonTag(isolatedNameTags(w)) && !isKnownNameWord(w)) &&
+      !(/(?:ment|tion|sion|ness|ity|ance|ence|ship|ism|ing|ics|ies|ers|ors|ces|ses)$/i.test(w) && !isKnownNameWord(w)); };
     const tk = w => w.toLowerCase().replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
     const brk = (a, b) => !!R5_BREAKS && R5_BREAKS.has(tk(a) + '\u0001' + tk(b));
     let lm; R5_HEADER_LABEL_RE.lastIndex = 0;
@@ -1362,6 +1366,14 @@ const TrustLinguisticDetector = (() => {
             const cut = run.indexOf(toks[0]) + toks[0].length;
             const ws = run.slice(cut).match(/^\s+/)[0].length;
             s += cut + ws; run = run.slice(cut + ws); toks = run.split(/\s+/);
+          }
+          // Round 6: a name run ends at a header label ("To:", "Cc:", "Subject:"): the label word is followed by a colon in the text
+          if (toks.length >= 2) {
+            let off = 0;
+            for (let i = 0; i < toks.length; i++) {
+              const at = run.indexOf(toks[i], off); off = at + toks[i].length;
+              if (i >= 1 && text[s + off] === ':' && R5_LABEL_WORDS.has(toks[i].toLowerCase())) { run = toks.slice(0, i).join(' '); toks = toks.slice(0, i); break; }
+            }
           }
           // Round 5 (item 4): a name run never absorbs a header or title word across a line break ("Guest | Table" / "Serena Alcaraz",
           // "Bernadette Cruzado" / "Site Foreman"), and a "Surname, Given" line never joins the line after it ("Reyes, Pedro" / "Lopez, Ana").
@@ -3062,6 +3074,8 @@ const TrustLinguisticDetector = (() => {
     // role of a THING; it is not evidence of a person's job. "works as", "serves as", "employed as", "hired as" are not in that class.
     if (/(?<!such )\b(?:as|hired as|promoted to|appointed|named)\s+(?:an?\s+|the\s+)?$/i.test(before) && !JOB_OBJECT_ROLE_BEFORE_AS_RE.test(before)) return true;      // 3
     if (/\w,\s*an?\s+$/i.test(before)) return true;                                                                      // 3b appositive "X, a <title>"
+    // Round 6: an applicant names the job: "I am applying for the <title> role", "I applied for a <title> position", "I'd like to apply as <title>"
+    if (/\bi(?:['\u2019]m|\s+am|['\u2019]ve|\s+have|['\u2019]d\s+like\s+to|\s+(?:want|wish|plan|would\s+like|hope)\s+to)?\s*(?:been\s+)?appl(?:y|ying|ied)\s+(?:for|as)\s+(?:(?:a|an|the)\s+)?$/i.test(before)) return true;   // 3e
     // 3d: "X, a Muslim Filipina nurse" / "I am a 40-year-old Filipino nurse": up to three nationality, religion or ordinary adjectives between the article and the title
     {
       const am = before.match(/(?:\p{L},|\bi\s*(?:am|['’]m|was))\s+an?\s+((?:[\p{L}'’-]+\s+){1,3})$/iu);
@@ -4065,6 +4079,12 @@ const TrustLinguisticDetector = (() => {
     /\bi\s+(?:am|was)\s+employed\s+as\s+(?:a|an)\s+/i,
     // "my role/position/title/occupation/job is [title]"
     /\bmy\s+(?:job\s+)?(?:role|position|title|occupation|job)\s+(?:is|was|:)\s+/i,
+    // Round 6: "I teach at / study at / volunteer at / serve at / work at <Org> as a <title>" is a first-person self-description
+    /\bi\s+(?:teach|taught|study|studied|volunteer|volunteered|serve|served|work|worked|intern|interned)\s+(?:at|for|with|in)\s+[^.!?;]{1,70}?\s+as\s+(?:a|an|the)\s+/i,
+    // Round 6: an applicant: "I am applying for the <title> role at X", "I applied for the <title> position", "I'd like to apply as <title>"
+    /\bi(?:['\u2019]m|\s+am|['\u2019]ve|\s+have)?\s*(?:been\s+)?appl(?:y|ying|ied)\s+(?:for|as)\s+(?:(?:a|an|the)\s+)?/i,
+    /\bi['\u2019]d\s+like\s+to\s+appl(?:y)\s+(?:for|as)\s+(?:(?:a|an|the)\s+)?/i,
+    /\bi\s+(?:want|wish|plan|would\s+like|hope)\s+to\s+appl(?:y)\s+(?:for|as)\s+(?:(?:a|an|the)\s+)?/i,
     // Sentence-initial first-person role: "As a freelancer, I ...",
     // "As the head of marketing, I ...". Anchored to start-of-sentence so a
     // trailing third-person "He works as a lawyer" does NOT match. The trailing
@@ -5689,6 +5709,8 @@ const TrustLinguisticDetector = (() => {
   }
   function hasOrgAffiliationCue(text, s) {
     const before = text.slice(Math.max(0, s - 80), s);
+    // Round 6: "<unit> at / of <Org>" ("the IT department at X", "the Procurement department of X")
+    if (/\b(?:department|dept\.?|division|office|unit|section|team|branch)\s+(?:at|of)\s+(?:the\s+)?$/i.test(before)) return true;
     // "works at / worked for / employed by / interning with / formerly with / now at / joined / left ..."
     if (/\b(?:student|study|studies|studied|studying|graduat(?:e|ed|es|ing)|enrolled)\s+(?:at|in|from|of)\s+(?:the\s+)?$/i.test(before)) return true;
     if (/\b(?:work(?:s|ed|ing)?|employed|hired|intern(?:s|ed|ing)?|joined|left|resigned|formerly|previously|currently|now|staff|seaman)\s+(?:\w+\s+){0,2}?(?:at|for|with|by|from|of|in)\s+(?:the\s+)?$/i.test(before)) return true;
@@ -6320,7 +6342,9 @@ const TrustLinguisticDetector = (() => {
         const before = text.slice(Math.max(0, s - 40), s);
         return /\b(?:mr|mrs|ms|miss|mx|dr|prof|atty|engr|arch|sir|madam|hon|fr|rev|sen|gov)\.?\s+$/i.test(before) ||
           /\b(?:my\s+name\s+is|name\s+is|i\s+am|i['’]m|im|call\s+me)\s+$/i.test(before) ||
-          /\b(?:regards|sincerely|thanks|thank\s+you|cheers|respectfully|yours\s+truly|best|warmly|faithfully|gratefully)[,!]?\s*$/i.test(before);
+          /\b(?:regards|sincerely|thanks|thank\s+you|cheers|respectfully|yours\s+truly|best|warmly|faithfully|gratefully)[,!]?\s*$/i.test(before) ||
+          (R5_HEADER_BEFORE_RE.test(before) && !words.some(w => { const lw = w.toLowerCase(); return RUN_ORG_HEAD_WORDS.has(lw) || STRONG_ORG_HEAD_WORDS.has(lw) || NON_NAME_WORDS.has(lw) || EXTENSIVE_JOB_TITLES.has(lw) ||
+            (isOrdinaryNonNameWord(w) && !nameHasPersonTag(isolatedNameTags(w)) && !isKnownNameWord(w)); }));   // Round 6: "From: Priya Venkataraman To: Mateo Fuentes" (but not "From: Human Resources")
       });
       // only occurrences written exactly like the finding count: a lowercase mention elsewhere is not evidence about a Title-Case one
       const exactOccs = occs.filter(([s, e]) => text.slice(s, e) === raw);
@@ -6872,10 +6896,10 @@ const TrustLinguisticDetector = (() => {
   const G_PLACEHOLDER_ONLY = new Set(['example', 'sample', 'test', 'abc', 'xyz', 'demo', 'dummy', 'foo', 'bar', 'lorem', 'ipsum', 'acme', 'placeholder']);
   const G_PLACE_LEAD = new Set(['fort', 'camp', 'mount', 'mt', 'lake']);
   // Round 5 (item 7): "page" (portfolio page, title page) and "vendor" are not jobs
-  const G_NOT_JOB = new Set(['starter', 'associates', 'factor', 'page', 'pages', 'vendor', 'vendors']);
+  const G_NOT_JOB = new Set(['starter', 'associates', 'factor', 'page', 'pages', 'vendor', 'vendors', 'first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh', 'eighth', 'ninth', 'tenth', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten']);   // Round 6: ordinal and number words are never jobs on their own
   // 'breaker': an electrical device ("the main breaker", "circuit breaker"). It is never taken as a job from a statement about people (applyJobLow);
   // a cue of its own ("works as a breaker") still makes it one through the normal gate.
-  const G_NOT_JOB_STATEMENT = new Set(['starter', 'associates', 'factor', 'breaker', 'page', 'pages', 'vendor', 'vendors']);
+  const G_NOT_JOB_STATEMENT = new Set(['starter', 'associates', 'factor', 'breaker', 'page', 'pages', 'vendor', 'vendors', 'first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh', 'eighth', 'ninth', 'tenth', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten']);
   // a title right after a modal / "to" is a verb ("will pilot a new program", "to guard the gate"), not a job
   const G_MODAL_BEFORE_RE = /\b(?:will|would|can|could|may|might|must|shall|should|to|not|never|also|just|then)\s+$/i;
   function jobAfterModal(text, s) { return G_MODAL_BEFORE_RE.test(text.slice(Math.max(0, s - 14), s)); }
@@ -7001,17 +7025,27 @@ const TrustLinguisticDetector = (() => {
     const ctxRe = /(?:^|[\n\r:;|(–—•*-]\s*|\b(?:of|for|to|by|from|name|names|applicant|employee|student|patient|record|list|with|and)\s+)$/i;
     let m;
     while ((m = re.exec(text)) !== null) {
-      const sur = m[1], given = m[2], third = m[3];
-      if (!ctxRe.test(text.slice(Math.max(0, m.index - 30), m.index))) continue;
+      const sur = m[1], given = m[2]; let third = m[3];
+      // Round 6: the line breaks of the prompt. A record line starts right after a break and ends right before one; the third word is never the first word of the next line.
+      const tkw = w => String(w).toLowerCase().replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
+      const brk = (a, b) => !!R5_BREAKS && R5_BREAKS.has(tkw(a) + '\u0001' + tkw(b));
+      const prevWord = (text.slice(0, m.index).match(/(\S+)\s*$/) || ['', ''])[1];
+      const breakBefore = !prevWord || brk(prevWord, sur);
+      let rawEnd = m.index + m[0].length;
+      if (third && brk(given, third)) { rawEnd -= third.length; third = undefined; re.lastIndex = m.index + m[0].length - (m[0].length - (rawEnd - m.index)); }
+      const afterWord = (text.slice(rawEnd).match(/^\s*(\S+)/) || ['', ''])[1];
+      const breakAfter = !afterWord || brk(given, afterWord);
+      const lineAlone = breakBefore && breakAfter;
+      if (!ctxRe.test(text.slice(Math.max(0, m.index - 30), m.index)) && !breakBefore) continue;
       const sk = g2Key(sur).replace(/^(?:de|del|dela|delos|van|von|san|santa)\s+/, ''), lastSur = sk.split(' ').pop();
-      if (!sk || G3_NAME_STOP.has(sk) || NON_NAME_WORDS.has(sk) || isLexiconOrdinaryWord(lastSur) || isOrdinaryNonNameWord(lastSur[0].toUpperCase() + lastSur.slice(1)) || isKnownPlaceWord(sur) || g2TypeOf(sur) || G_LANG_NAT.has(sk)) continue;
+      if (!sk || G3_NAME_STOP.has(sk) || NON_NAME_WORDS.has(sk) || isLexiconOrdinaryWord(lastSur) || (!(lineAlone && NAMES_SURNAMES.has(sk) && isKnownGivenName(given)) && isOrdinaryNonNameWord(lastSur[0].toUpperCase() + lastSur.slice(1))) || (!(lineAlone && (isKnownGivenName(given) || NAMES_SURNAMES.has(sk))) && (isKnownPlaceWord(sur) || g2TypeOf(sur))) || G_LANG_NAT.has(sk)) continue;   // Round 6: a record line "Soliman, Arvin" is a person even when the surname is also a place
       if (isKnownGivenName(sur) && !NAMES_SURNAMES.has(sk)) continue;       // "Maria, Rosa Lim": a list of first names, not a surname
-      if (!isKnownGivenName(given)) continue;
-      let raw = m[0];
+      if (!isKnownGivenName(given) && !(lineAlone && NAMES_SURNAMES.has(sk))) continue;   // Round 6: a record line whose surname is in the dictionary needs no dictionary given name
+      let raw = text.slice(m.index, rawEnd).replace(/\s+$/, '');
       const thirdOk = !!third && (/^\p{Lu}\.$/u.test(third) || isKnownGivenName(third));
       if (third && !thirdOk) raw = raw.slice(0, raw.length - third.length).replace(/\s+$/, '');
       // a surname the dictionary does not list needs a middle name or initial as well ("Mercury, Venus, Earth" is a list of planets)
-      if (!NAMES_SURNAMES.has(sk) && !thirdOk) continue;
+      if (!NAMES_SURNAMES.has(sk) && !thirdOk && !lineAlone) continue;   // (Round 6: a line of its own, "Gatdula, Vicente", is a record)
       const span = [m.index, m.index + raw.length];
       for (let i = findings.length - 1; i >= 0; i--) {
         const g = findings[i];
@@ -7530,6 +7564,17 @@ const TrustLinguisticDetector = (() => {
         // ordinary English word is not a name, unless a name or relationship cue is present
         if (cased && cased.size && toks.length === 1 && cased.has(obTok(raw)) && r5OrdinaryWord(raw) &&
             obAllOcc(text, f, (s, e) => r5SentenceStart(text, s) && !r5NameCueAt(text, s, e))) { g2Log('sentence_cased_ordinary_word', f); continue; }
+        // Round 6: a single word with no name cue and no dictionary-name / Person-tag evidence is a common noun when the prompt also uses it as an ordinary
+        // lower-case word ("... is not soil or water ... Soil comes third"), or when Compromise knows it as a common word and it only stands at the start of sentences
+        if (toks.length === 1) {
+          const lw = obTok(raw), occs = [], nameWord = isKnownNameWord(raw) || nameHasPersonTag(isolatedNameTags(raw)); const re = new RegExp(String.raw`(?<![\p{L}\p{M}\d])${obEsc(lw)}(?![\p{L}\p{M}\d])`, 'giu'); let om;
+          while ((om = re.exec(text)) !== null) occs.push([om.index, om.index + om[0].length, om[0]]);
+          // (the word must be CAPITALISED at a sentence start and written in lower case in the middle of a sentence elsewhere: an all-lower-case prompt says nothing)
+          const capStart = occs.some(([a, , w]) => w !== w.toLowerCase() && r5SentenceStart(text, a));
+          const lowerSeen = capStart && occs.some(([a, , w]) => w === w.toLowerCase() && !r5SentenceStart(text, a));
+          const allStarts = occs.length > 0 && occs.every(([a, , w]) => w === w.toLowerCase() || r5SentenceStart(text, a));
+          if (occs.length && !occs.some(([a, b]) => r5NameCueAt(text, a, b)) && ((lowerSeen && allStarts) || (!nameWord && capStart && allStarts && isLexiconOrdinaryWord(raw)))) { g2Log('common_noun_not_name', f); continue; }
+        }
         // item 4
         const sw = toks.map(t => obTok(t));
         if (sw.every(t => OB_SOFTWARE_ALWAYS.has(t) || (OB_SOFTWARE_AMBIGUOUS.has(t) && progCtx)) && sw.some(t => OB_SOFTWARE_ALWAYS.has(t) || OB_SOFTWARE_AMBIGUOUS.has(t))) continue;
@@ -7733,12 +7778,15 @@ const TrustLinguisticDetector = (() => {
     while ((m = reRun.exec(text)) !== null) {
       const run = m[0].replace(/\s+(?:of|de|the|and|&)$/, ''), s0 = m.index;
       if (!R5_FP_BEFORE_RE.test(text.slice(Math.max(0, s0 - 90), s0))) continue;
-      if (orgOverlaps(run) || out.some(f => f.patternId === OB_TYPE.O && f.rawMatch && run.toLowerCase().includes(String(f.rawMatch).toLowerCase()))) continue;
+      if (orgOverlaps(run)) continue;
       const toks = run.split(/\s+/); let found = false;
+      const shorter = () => { for (let i = out.length - 1; i >= 0; i--) { const f = out[i]; if (f.patternId === OB_TYPE.O && f.rawMatch && run.toLowerCase().includes(String(f.rawMatch).toLowerCase()) && String(f.rawMatch).trim().length < run.length) out.splice(i, 1); } };
+      if (out.some(f => f.patternId === OB_TYPE.O && f.rawMatch && run.toLowerCase().includes(String(f.rawMatch).toLowerCase()) && !toks.some(t => r5TypoCandidateOk(t)))) continue;
       for (const t of toks) {                                   // (b)
         if (found || !r5TypoCandidateOk(t) || t.length > 14) continue;
         const lt = t.toLowerCase();
-        if (heads.some(h => Math.abs(h.length - lt.length) <= 1 && h !== lt && r5Edits1(lt).has(h))) { found = true; add(OB_TYPE.O, run, 'first_person_typo_org_head'); }
+        if (heads.includes(lt) || heads.includes(lt + 's') || heads.includes(lt.replace(/s$/, ''))) continue;   // a head word or its singular / plural is not a typo of one
+        if (heads.some(h => Math.abs(h.length - lt.length) <= 1 && h !== lt && r5Edits1(lt).has(h))) { found = true; shorter(); add(OB_TYPE.O, run, 'first_person_typo_org_head'); }
       }
       if (!found && toks.length <= 3) {                         // (c)
         for (let i = 0; i < toks.length && !found; i++) {
@@ -7755,13 +7803,28 @@ const TrustLinguisticDetector = (() => {
     for (const re of [
       new RegExp(String.raw`(?<![\p{L}\p{M}])I\s+(?:work|worked|am\s+working|['’]m\s+working)\s+(?:in|for)\s+(?:the\s+)?${unitName}`, 'gu'),
       new RegExp(String.raw`(?<![\p{L}\p{M}])[Mm]y\s+department,?\s+(?:the\s+)?${unitName}`, 'gu'),
-      new RegExp(String.raw`(?<![\p{L}\p{M}])I(?:['’]m|\s+am)\s+from\s+(?:the\s+)?${unitName}`, 'gu'),
+      // Round 6: "I'm in the Logistics department at X", "I'm Clarisse Dagohoy from the Procurement department of X" (an optional name, 1-3 words, after I'm)
+      new RegExp(String.raw`(?<![\p{L}\p{M}])I(?:['’]m|\s+am)\s+(?:(?:\p{Lu}[\p{L}\p{M}'’.-]*\s+){1,3})?(?:in|from)\s+(?:the\s+)?${unitName}`, 'gu'),
     ]) {
       while ((m = re.exec(text)) !== null) {
         const unit = m[1].replace(/\s+/g, ' ').trim();
         if (/^(?:the|our|my|your|their|his|her)\s/i.test(unit)) continue;
         if (out.some(f => f.patternId === OB_TYPE.O && f.rawMatch && String(f.rawMatch).toLowerCase().includes(unit.toLowerCase()))) continue;
         add(OB_TYPE.O, unit, 'own_unit');
+        // Round 6: the organization that the unit belongs to: "<unit> of / at <Org>" (CamelCase names and "Corp." included; a period ends the name)
+        const tail = text.slice(m.index + m[0].length), om = /^\s+(?:of|at)\s+(?:the\s+)?/.exec(tail);
+        if (om) {
+          const toks = []; let rest = tail.slice(om[0].length), mm;
+          while (toks.length < 5 && (mm = /^(\p{Lu}[\p{L}\p{M}\d&'’-]*)(\.?)(,?)/u.exec(rest))) {
+            toks.push(mm[1]); rest = rest.slice(mm[0].length);
+            const abbrev = /^(?:corp|inc|ltd|co|llc)$/i.test(mm[1]);
+            if (mm[2] && !abbrev) break; if (mm[2] && abbrev) break;
+            const sp = /^\s+(?=\p{Lu})/u.exec(rest); if (!sp) break; rest = rest.slice(sp[0].length);
+          }
+          const org = toks.join(' ');
+          if (org && !JOB_NOT_NAME_START.test(toks[0]) && !NON_NAME_WORDS.has(org.toLowerCase()) && !R5_NOT_BRAND_RE.test(org) && !(toks.length === 1 && (g2TypeOf(org) && g2TypeOf(org) !== 'organization_word')) &&
+              !out.some(f => f.patternId === OB_TYPE.O && f.rawMatch && String(f.rawMatch).toLowerCase().includes(org.toLowerCase()))) add(OB_TYPE.O, org, 'own_unit_org');
+        }
       }
     }
   }
@@ -7776,7 +7839,11 @@ const TrustLinguisticDetector = (() => {
     for (const f of jo) {
       const mine = occ.get(f); if (!mine.length) continue;
       const nw = String(f.rawMatch).trim().split(/\s+/).length;
-      if (mine.every(([s, e]) => jo.some(g => g !== f && !drop.has(g) && String(g.rawMatch).trim().split(/\s+/).length > nw && occ.get(g).some(([gs, ge]) => gs <= s && e <= ge && (ge - gs) > (e - s))))) drop.add(f);
+      const inside = ([s, e]) => jo.some(g => g !== f && !drop.has(g) && String(g.rawMatch).trim().split(/\s+/).length > nw && occ.get(g).some(([gs, ge]) => gs <= s && e <= ge && (ge - gs) > (e - s)));
+      if (mine.every(inside)) drop.add(f);
+      // Round 6: a job that is a MODIFIER word of a longer JOB ("seller" in "seller support associate"; not a head word like "engineer" in "city engineer", which can name another person's job): the other mentions count only with a first-person cue of their own
+      else if (f.patternId === OB_TYPE.J && mine.some(inside) && jo.some(g => g !== f && g.patternId === OB_TYPE.J && (() => { const gw = String(g.rawMatch).toLowerCase().trim().split(/\s+/), fw = String(f.rawMatch).trim().toLowerCase(); return gw.slice(0, -1).includes(fw); })() && !/\s/.test(String(f.rawMatch).trim())) &&
+               mine.filter(o => !inside(o)).every(([s]) => !/\b(?:i['\u2019]m|i\s+am|i\s+work(?:ed)?\s+as|i\s+was|my\s+(?:job|role|position)\s+is|as)\s+(?:an?\s+|the\s+)?$/i.test(text.slice(Math.max(0, s - 30), s)))) drop.add(f);
     }
     if (!drop.size) return out;
     drop.forEach(f => g2Log('contained_in_longer_finding', f));

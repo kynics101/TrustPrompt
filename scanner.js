@@ -1470,6 +1470,8 @@ const TrustScanner = (() => {
     ")[^.!?\\n]*$" +
     "|\\b(?:before|after)\\s+working\\s+(?:at|for)\\b[^.!?\\n]*$" +
     "|\\bi['’]m\\s+(?:(?:a|an|the)\\s+)?(?:(?:member|employee|student|intern|volunteer|alumni|alumnus|alumna|graduate)\\s+(?:of|at|with|for)\\b)[^.!?\\n]*$" +
+    // "I'm in the Logistics department at X", "I'm Clarisse Dagohoy from the Procurement department of X"
+    "|\\bi(?:['’]m|\\s+am)\\s+(?:[\\w'’.-]+\\s+){0,3}?(?:in|from)\\s+(?:the\\s+)?[^.!?\\n]*\\b(?:department|dept|division|office|unit|section|team|branch)\\b[^.!?\\n]*$" +
     // a job title right before "at" / "with": "Head of Operations at X", "IT Manager at X"
     // (a named person's employer, a profile line)
     "|\\b(?:manager|director|head|officer|engineer|analyst|specialist|coordinator|supervisor|lead|chief|president|consultant|executive|staff|employee|representative|teacher|nurse|doctor|accountant|secretary|worker|agent|leader|operator|technician|clerk|cashier|assistant|associate|administrator|mechanic|electrician|welder|driver|guard|cook|chef|developer|programmer|designer|trainer|tutor|pharmacist|dentist|therapist|caregiver|counselor|counsellor|advisor|adviser|minister|pastor|reporter|editor|writer|researcher|scientist|professor|lecturer|ceo|cto|cfo|coo)\\b[^.!?\\n]*\\b(?:at|with|of)\\s+$",

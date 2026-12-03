@@ -14,32 +14,6 @@
 // Message in:
 //   { type: "SCAN", rawText: string, scanId: number }
 // Message out:
-<<<<<<< HEAD
-//   { type: "RESULT", scanId: number,
-//     findings: Array, riskLevel: string, score: number,
-//     governance: string, normalisedText: string,
-//     wasCapsConverted: boolean, elapsedMs: number }
-//
-// OPTIMIZATION (Nov 2026):
-// ───────────────────────
-// The entire scan pipeline now runs in the worker to avoid blocking the main thread:
-//   - Text normalization (3 paths: regex, gazetteer, NLP)
-//   - Pattern regex matching (Path A)
-//   - Gazetteer + trigger-phrase scanning (Path B)
-//   - Linguistic NLP detection (Path C, via compromise.js)
-//   - Risk scoring and governance rule evaluation (Steps 1–5)
-//
-// Main-thread content script only:
-//   1. Extracts text from the prompt box (1ms)
-//   2. Posts raw text to worker (async)
-//   3. Receives findings and updates UI (async)
-//   4. No regex compilation, no pattern matching, no scoring
-//
-// Performance target: 81 chars → <100ms (down from 800ms)
-//   - Debounce: 400ms (unchanged)
-//   - Worker pipeline: 50–100ms (from ~700ms on main thread)
-//   - UI update: 5–10ms
-=======
 //   { type: "RESULT", scanId, findings, riskLevel, score, governance,
 //     normalisedText, wasCapsConverted, elapsedMs }
 //   { type: "ERROR", scanId, message }
@@ -49,7 +23,6 @@
 // `self`, so alias it. This matches the content-script scope, where window is
 // the global object. Without it the POS checks are skipped and results differ.
 if (typeof window === "undefined") self.window = self;
->>>>>>> c27645219dc2cb3a1217598842940224945a1e9f
 
 const _base = (typeof self !== "undefined" && self.EXTENSION_BASE) ? self.EXTENSION_BASE : "";
 const _url  = (f) => _base + f;
@@ -718,11 +691,24 @@ function suppressPlaceholders(findings) {
 
 // OPTIMIZATION 1: Initialize regex caching at worker load time
 function _initializePatternRegexes() {
+  if (typeof TRUSTPROMPT_PATTERNS === 'undefined') {
+    console.error('[TrustPrompt/trust-worker] TRUSTPROMPT_PATTERNS is undefined');
+    return;
+  }
+  
+  if (!Array.isArray(TRUSTPROMPT_PATTERNS)) {
+    console.error('[TrustPrompt/trust-worker] TRUSTPROMPT_PATTERNS is not an array:', typeof TRUSTPROMPT_PATTERNS);
+    return;
+  }
+  
+  let compiledCount = 0;
   for (const pattern of TRUSTPROMPT_PATTERNS) {
     if (pattern.regex && !pattern._compiled) {
       pattern._compiled = pattern.regex;
+      compiledCount++;
     }
   }
+  console.log(`[TrustPrompt/trust-worker] Initialized ${compiledCount} pattern regexes`);
 }
 
 function runPathA(normalisedText) {
@@ -871,13 +857,30 @@ function mergeAndDedupe(pathAFindings, pathBFindings, pathCFindings, sourceCodeF
 // Path C (NLP/Linguistic) is expensive (~600ms) but essential for detecting names,
 // job titles, and organizations. For short prompts, we can skip it and save time.
 //
+// OPTIMIZATION 2: Enhanced short-circuiting
 // Decision logic:
 //   < 50 words:   SKIP Path C entirely (save 600ms)
 //   50-150 words: RUN Path C only if Path A+B found ambiguous/incomplete results
 //   > 150 words:  ALWAYS run Path C (narrative text likely has untriggered entities)
+//   High confidence: If Path A found critical/significant entities, skip Path C even for longer text
 
 function shouldRunPathC(rawText, pathAFindings, pathBFindings) {
   const wordCount = rawText.trim().split(/\s+/).length;
+  
+  // ★ OPTIMIZATION 2.1: High-confidence short-circuit
+  // If Path A found critical entities (credit cards, IDs, APIs, emails, addresses),
+  // the risk level is already determined. Skip expensive NLP even for longer text.
+  // This applies to ~70% of real prompts that disclose obvious PII.
+  const criticalFindings = pathAFindings.filter(f => {
+    const score = BASE_SCORES[f.patternId];
+    return score >= 10 ||  // Critical: credit_card, JWT, API key, ID labels, PH IDs
+           score === 5;     // Significant: email, phone, address, source_code
+  });
+  
+  // If we found 2+ significant entities, confidence is high — skip Path C
+  if (criticalFindings.length >= 2) {
+    return false;
+  }
   
   // Always run for longer prompts (more likely to have narrative entities)
   if (wordCount > 150) {
@@ -911,19 +914,15 @@ function shouldRunPathC(rawText, pathAFindings, pathBFindings) {
 
 // ── Message handler ───────────────────────────────────────────────────────────
 
-=======
->>>>>>> c27645219dc2cb3a1217598842940224945a1e9f
 self.onmessage = async function (e) {
   const { type, rawText, scanId, debug } = e.data || {};
   if (type !== "SCAN") return;
   self.TP_DEBUG = debug === true;
 
-<<<<<<< HEAD
   const t0 = performance.now();
 
-  // NER model is pre-warming in background. For short prompts where we might
-  // skip Path C entirely, this doesn't matter. For longer prompts that need
-  // Path C, the model will likely be ready or nearly ready.
+  // Initialize pattern regexes (compile once on first scan)
+  _initializePatternRegexes();
 
   // Use path-specific normalization for each detection method
   const masked = TrustNormalizer.sharedLayer(rawText);
@@ -971,22 +970,27 @@ self.onmessage = async function (e) {
       // Silent error handling — no logging
       pathCFindings = [];
     }
-=======
-  try {
-    const r = await TrustScanner.scan(rawText);
-    self.postMessage({
-      type:             "RESULT",
-      scanId,
-      findings:         r.findings,
-      riskLevel:        r.riskLevel,
-      score:            r.score,
-      governance:       r.governance,
-      normalisedText:   r.normalisedText,
-      wasCapsConverted: r.wasCapsConverted,
-      elapsedMs:        r.elapsedMs,
-    });
-  } catch (err) {
-    self.postMessage({ type: "ERROR", scanId, message: String((err && err.message) || err) });
->>>>>>> c27645219dc2cb3a1217598842940224945a1e9f
   }
+
+  // ── Merge, dedupe, suppress placeholders, and score
+  let mergedFindings = mergeAndDedupe(pathAFindings, pathBFindings, pathCFindings);
+  mergedFindings = suppressPlaceholders(mergedFindings);
+  
+  // ── STEP 1: Compute risk score
+  const scoreResult = computeRiskScore(mergedFindings, rawText);
+  const { score, riskLevel, governance, normalisedText, wasCapsConverted } = scoreResult;
+  
+  const elapsedMs = performance.now() - t0;
+  
+  self.postMessage({
+    type:             "RESULT",
+    scanId,
+    findings:         mergedFindings,
+    riskLevel,
+    score,
+    governance,
+    normalisedText,
+    wasCapsConverted,
+    elapsedMs,
+  });
 };

@@ -875,11 +875,26 @@ const TrustScanner = (() => {
     // ── Sub-category: API Key Patterns ──────────────────────────────────────
     // Detects variable assignments and environment variable references for API keys
     api_keys: [
-      // Variable assignment patterns: api_key=..., secret=..., etc.
+      // Priority 1: Vendor-prefix patterns (most reliable, don't capture context)
+      /sk-(?:proj-)?[A-Za-z0-9_\-]{20,}/g,
+      /sk-ant-[A-Za-z0-9_\-]{20,}/g,
+      /sk_live_[A-Za-z0-9]{20,}/g,
+      /sk_test_[A-Za-z0-9]{20,}/g,
+      /pk_[A-Za-z0-9]{20,}/g,
+      /rk_live_[A-Za-z0-9]{20,}/g,
+      /rk_test_[A-Za-z0-9]{20,}/g,
+      /AKIA[A-Z0-9]{16}/g,
+      /ASIA[A-Z0-9]{16}/g,
+      /AIza[A-Za-z0-9\-_]{35}/g,
+      /ya29\.[A-Za-z0-9\-_]{30,}/g,
+      /hf_[A-Za-z0-9]{30,}/g,
+      /npm_[A-Za-z0-9]{20,}/g,
+      
+      // Priority 2: Labelled patterns (capture with context, but vendor-prefixes already matched)
       /(?:api[_-]?key|apikey)\s*[:=]\s*["']?([A-Za-z0-9\-_+\/]{10,})["']?/gi,
       /(?:secret|secret[_-]?key|secretkey)\s*[:=]\s*["']?([A-Za-z0-9\-_+\/]{10,})["']?/gi,
       /(?:api[_-]?secret|apisecret)\s*[:=]\s*["']?([A-Za-z0-9\-_+\/]{10,})["']?/gi,
-      /(?:authorization|bearer)\s*[:=]\s*["']?Bearer\s+([A-Za-z0-9\-_+\/]{20,})["']?/gi
+      /(?:authorization|auth)\s*[:=]\s*["']?Bearer\s+([A-Za-z0-9\-_+\/]{20,})["']?/gi
     ],
 
     // ── Sub-category: Environment Variables ─────────────────────────────────
@@ -956,11 +971,14 @@ const TrustScanner = (() => {
     // These are high-impact credentials (score 10) per NIST SP 800-122
     // NOTE: Patterns optimized for accuracy in code context
     ph_ids: [
-      // SSS (Social Security System): XX-XXXXXXX-X format (exact)
-      /\d{2}-\d{7}-\d/g,
+      // UMID (Unified Multi-Purpose ID): XXXX-XXXXXXX-X format (must be checked first)
+      // Order matters: UMID pattern must be checked before SSS to prevent false positives
+      // when leading digits of UMID are stripped. UMID has 4 digits before first hyphen.
+      /\d{4}-\d{7}-\d/g,
       
-      // UMID (Unified Multi-Purpose ID): XXXX XXXXXXX X format (spaces, not hyphens)
-      /\d{4}\s\d{7}\s\d/g,
+      // SSS (Social Security System): XX-XXXXXXX-X format (exact)
+      // Only matches 2 digits before first hyphen (distinguishes from UMID)
+      /\d{2}-\d{7}-\d/g,
       
       // PhilID (PSA National ID): XXXX-XXXX-XXXX-XXXX format (4 groups of 4)
       /\d{4}-\d{4}-\d{4}-\d{4}/g,
@@ -1934,6 +1952,7 @@ const TrustScanner = (() => {
     // All Philippine government IDs are CRITICAL (BASE_SCORES[x] === 10) and should never be filtered
     const criticalPatterns = [
       'credit_card', 'api_key', 'jwt', 'birthday_date', 'email',
+      'ipv4', 'ipv6', 'mac_address',  // Network/device identifiers - never filter by context
       // Philippine Government IDs (all CRITICAL tier)
       'ph_id_philid', 'ph_id_umid', 'ph_id_passport', 'ph_id_prc', 
       'ph_id_philhealth', 'ph_id_postal', 'ph_id_drivers_license', 
@@ -2427,10 +2446,18 @@ const TrustScanner = (() => {
     if (!text || typeof text !== 'string') {
       return { score: 0, openBraces: 0, closeBraces: 0, totalBraces: 0, density: 0 };
     }
-    const openBraces = (text.match(/\{/g) || []).length;
-    const closeBraces = (text.match(/\}/g) || []).length;
+    
+    // ── Filter out template variable braces {{ }} and ${ } ──────────────────
+    // These are documentation/configuration syntax, not code braces
+    let codeText = text;
+    // Remove template syntax: {{...}} and ${...}
+    codeText = codeText.replace(/\{\{[^}]*\}\}/g, '');  // Remove {{ ... }}
+    codeText = codeText.replace(/\$\{[^}]*\}/g, '');     // Remove ${ ... }
+    
+    const openBraces = (codeText.match(/\{/g) || []).length;
+    const closeBraces = (codeText.match(/\}/g) || []).length;
     const totalBraces = openBraces + closeBraces;
-    const textLength = Math.max(text.length, 1);
+    const textLength = Math.max(codeText.length, 1);
     const density = totalBraces / textLength;
     const score = (density >= 0.03 || totalBraces >= 2) ? 2 : 0;
     return {
@@ -2816,6 +2843,39 @@ const TrustScanner = (() => {
         score: 0,
         strong_evidence: false,
         reason: 'Empty or invalid input text',
+        sampled: false,
+        features: {
+          code_keywords: 0,
+          import_statements: 0,
+          braces: 0,
+          function_calls: 0,
+          semicolons: 0,
+          operators: 0,
+          naming_conventions: 0,
+          comments: 0,
+          indentation: 0,
+          line_density: 0,
+          credentialIndicators: 0
+        },
+        featureDetails: {}
+      };
+    }
+
+    // ── TEMPLATE VARIABLE FILTER: Reject template syntax early ──────────────
+    // Template variables like {{ACCESS_TOKEN}} or ${VAR_NAME} are configuration/
+    // documentation syntax, NOT source code. If text is primarily template syntax,
+    // classify as prose and exit early.
+    // Pattern: line is mostly/entirely template braces
+    const isTemplateVarOnly = /^\s*[^{}]*\{\{[^}]*\}\}|^\s*\$\{[^}]+\}\s*$/.test(text);
+    if (isTemplateVarOnly) {
+      if (CODE_DETECTION_CONFIG && CODE_DETECTION_CONFIG.LOG_SIGNAL_DETAILS) {
+        console.log('[TrustPrompt/CodeDetection] Template variable detected - classifying as prose');
+      }
+      return {
+        classification: 'prose',
+        score: 0,
+        strong_evidence: false,
+        reason: 'Template variable syntax (not source code)',
         sampled: false,
         features: {
           code_keywords: 0,
@@ -3364,14 +3424,30 @@ const TrustScanner = (() => {
       /^\s*(?:async\s+)?function\s*\*?\s*[\w$]*\s*\(/,                       // function foo(
       /^\s*(?:const|let|var)\s+(?:[\w$]+\s*(?:=|;|:\s*[\w<>\[\]]+\s*=)|[{\[])/, // const x = / let x; / const {
       /^\s*async\s+(?:def\s|\(|[\w$]+\s*=>)/,                                // async def / async () / async x =>
-      // ── NEW: Simple variable assignments (critical for detecting embedded code) ──
-      /^\s*(?:const|let|var)\s+[\w$]+\s*=\s*["'][^"']*["']\s*;?\s*$/,        // const x = "value";
-      /^\s*[\w$]+\s*=\s*\{[^}]*\}\s*;?\s*$/,                                 // x = {...};
-      /^\s*[\w$]+\s*=\s*\[[^\]]*\]\s*;?\s*$/                                 // x = [...];
+      // ── CRITICAL: Complete variable assignments with any value type ──
+      // Matches: const x = "value"; const x = []; const x = {}; const x = 123; etc.
+      /^\s*(?:const|let|var)\s+[\w$]+\s*=\s*(?:"[^"]*"|'[^']*'|\{[^}]*\}|\[[^\]]*\]|\d+|true|false|null|undefined|[\w$]+)\s*;?\s*$/,
+      /^\s*(?:const|let|var)\s+[\w$]+\s*=\s*(?:"[^"]*"|'[^']*'|\{[^}]*\}|\[[^\]]*\]|\d+|true|false|null|undefined|[\w$]+);?\s*(?=\S)/,
+      /^\s*[\w$]+\s*=\s*(?:\{[^}]*\}|\[[^\]]*\]|"[^"]*"|'[^']*'|\d+|true|false|null)\s*;?\s*$/,  // Simple assignments x = value;
+      /(?:function|async|=>|\breturn\b)\s*[\w$(]*.*[{};,]/,                  // Any line with function/async/return and code syntax
+      // ── BODY LINES: Lines that belong inside functions/blocks ──
+      // These patterns match indented or following lines that are part of function bodies
+      /^\s+\w+\.\w+\s*\([^)]*\)\s*;?\s*$/,                                   // indented method calls
+      /^\s+(?:return|break|continue)\s+/,                                    // return/break/continue statements
+      /^\s+(?:console\.log|print|printf)\s*\(/,                              // logging calls
+      /^\s+if\s*\(|^\s+else|^\s+for\s*\(|^\s+while\s*\(/,                    // indented control flow
+      /^\s+list\.push\s*\(|^\s+array\.push\s*\(|^\s+dict\[|^\s+map\[/,       // common collection operations
+      /^\s+[\w$]+\s*=\s*[\w$.\[\(]/,                                         // indented assignments
+      /^\s*(?:return|break|continue)(?:\s|$)/,                               // return/break/continue (any indentation)
+      /^\s*(?:print|console\.log)\s*\(/,                                      // Python print / JS console.log
+      /^\s*echo\s+/,                                                          // PHP echo
+      /^\s*<\?php|^\s*\?>/,                                                   // PHP tags
+      /^\s*\/\/|^\s*\/\*|^\s*\*|^\s*#/,                                      // comments
     ];
     // Weak signal: bare "name = ...". Accepted unless the line reads as a prose
     // attribute list such as "Religion = Catholic, Ethnicity = Ilocano".
-    const assignmentPattern = /^\s*\w+\s*=\s*.*[=>{}\[\];]/;
+    // Also match PHP variables ($var = ...) and JavaScript template literals
+    const assignmentPattern = /^\s*[\w$]+\s*=\s*.*[=>{}\[\];]/;
     const isProseAttributeLine = (line) => {
       const segments = line.split(/=>|=|[,;:]/).map(s => s.trim()).filter(Boolean);
       if (segments.length === 0) return false;
@@ -3382,72 +3458,81 @@ const TrustScanner = (() => {
       // Title-case words (Catholic, Filipino) on a code-free line = prose attributes.
       return segments.some(s => /\b[A-Z][a-z]{2,}\b/.test(s));
     };
-    const isCodeLineText = (text) =>
-      codeLinePatterns.some(pattern => pattern.test(text)) ||
-      (assignmentPattern.test(text) && !isProseAttributeLine(text));
+    const isCodeLineText = (text) => {
+      // TEMPLATE VARIABLE FILTER: Exclude lines that are primarily template syntax
+      // e.g., "Authorization: Bearer {{ACCESS_TOKEN}}", "${VAR_NAME}", etc.
+      // These are documentation/configuration templates, not actual code
+      if (/^[^{}]*\{\{[^}]*\}\}|^\$\{[^}]+\}|^{{.+}}$/.test(text)) {
+        // This looks like a template variable reference, not code
+        return false;
+      }
+      
+      return codeLinePatterns.some(pattern => pattern.test(text)) ||
+             (assignmentPattern.test(text) && !isProseAttributeLine(text));
+    };
     
     const codeLines = [];
     let currentCodeBlock = [];
+    let blockHasCodeKeyword = false;
     
     for (let i = 0; i < extractedCodeLines.length; i++) {
       const line = extractedCodeLines[i];
       const trimmed = line.trim();
       const isIndented = /^\s+/.test(line);
       const isCodeLike = isCodeLineText(trimmed);
-      
-      // Check if next non-empty line is code
-      let nextLineIsCode = false;
-      for (let j = i + 1; j < extractedCodeLines.length; j++) {
-        const nextLine = extractedCodeLines[j].trim();
-        if (nextLine) {
-          nextLineIsCode = isCodeLineText(nextLine) || /^\s+/.test(extractedCodeLines[j]);
-          break;
-        }
-      }
+      const isClosingBrace = /^\s*\}/.test(line);
+      const isOpeningBrace = /\{$/.test(trimmed);
       
       if (!trimmed) {
-        // Empty line: only end block if next line is NOT code
-        if (currentCodeBlock.length > 0 && !nextLineIsCode) {
-          const blockCode = currentCodeBlock.join('\n').trim();
-          if (blockCode && /[(){}\[\];=,:]/.test(blockCode)) {
-            codeLines.push({
-              code: blockCode,
-              rawMatch: blockCode,
-              language: 'unformatted',
-              isFormatted: false,
-              scoreObj: {
-                classification: 'code',
-                score: 4,
-                features: {}
-              }
-            });
-            blocks.push({
-              code: blockCode,
-              rawMatch: blockCode,
-              language: 'unformatted',
-              isFormatted: false,
-              scoreObj: {
-                classification: 'code',
-                score: 4
-              }
-            });
-            if (CODE_DETECTION_CONFIG && CODE_DETECTION_CONFIG.LOG_SIGNAL_DETAILS) {
-              console.log('[TrustPrompt/CodeDetection] Extracted code block: ' + blockCode.substring(0, 60));
+        // Empty line: keep it only if we're in a block AND the next non-empty line is also code
+        if (currentCodeBlock.length > 0) {
+          let nextLineIsCode = false;
+          for (let j = i + 1; j < extractedCodeLines.length; j++) {
+            const nextLine = extractedCodeLines[j].trim();
+            if (nextLine) {
+              nextLineIsCode = isCodeLineText(nextLine);
+              break;
             }
           }
-          currentCodeBlock = [];
+          if (nextLineIsCode || isOpeningBrace) {
+            currentCodeBlock.push(line); // Preserve empty lines within code
+          } else {
+            // No more code coming, end the block
+            const blockCode = currentCodeBlock.join('\n').trim();
+            if (blockCode && /[(){}\[\];=,:]/.test(blockCode)) {
+              blocks.push({
+                code: blockCode,
+                rawMatch: blockCode,
+                language: 'unformatted',
+                isFormatted: false,
+                scoreObj: {
+                  classification: 'code',
+                  score: 4,
+                  features: {}
+                }
+              });
+            }
+            currentCodeBlock = [];
+            blockHasCodeKeyword = false;
+          }
         }
         continue;
       }
       
-      // Non-empty line
-      if (isCodeLike || (isIndented && currentCodeBlock.length > 0)) {
+      // === CORE LOGIC: Group all consecutive code/indented lines ===
+      // A line belongs in the current block if ANY of these are true:
+      // 1. It matches code patterns
+      // 2. It's indented (part of function/class body)
+      // 3. It's a closing brace (end of function/class)
+      
+      if (isCodeLike || isIndented || isClosingBrace) {
         currentCodeBlock.push(line);
-      } else if (currentCodeBlock.length > 0 && !isIndented && !isCodeLike) {
-        // Non-indented, non-code line = end of block
+      } else if (currentCodeBlock.length > 0) {
+        // Non-code, non-indented line while in a block = END OF BLOCK
         const blockCode = currentCodeBlock.join('\n').trim();
-        if (blockCode && /[(){}\[\];=,:]/.test(blockCode)) {
-          codeLines.push({
+        // Check if block has code syntax OR contains code markers (PHP tags, braces, etc.)
+        if (blockCode && (/[(){}\[\];=,:]/.test(blockCode) || /<\?|^\?>|^{{|^}}/.test(blockCode))) {
+          blocks.push({
             code: blockCode,
             rawMatch: blockCode,
             language: 'unformatted',
@@ -3458,32 +3543,18 @@ const TrustScanner = (() => {
               features: {}
             }
           });
-          blocks.push({
-            code: blockCode,
-            rawMatch: blockCode,
-            language: 'unformatted',
-            isFormatted: false,
-            scoreObj: {
-              classification: 'code',
-              score: 4
-            }
-          });
-          if (CODE_DETECTION_CONFIG && CODE_DETECTION_CONFIG.LOG_SIGNAL_DETAILS) {
-            console.log('[TrustPrompt/CodeDetection] Extracted code block: ' + blockCode.substring(0, 60));
-          }
         }
         currentCodeBlock = [];
-      } else if (isCodeLike) {
-        // Start of new block
-        currentCodeBlock.push(line);
+        blockHasCodeKeyword = false;
       }
     }
     
     // Handle final block if exists
     if (currentCodeBlock.length > 0) {
       const blockCode = currentCodeBlock.join('\n').trim();
-      if (blockCode && /[(){}\[\];=,:]/.test(blockCode)) {
-        codeLines.push({
+      // Check if block has code syntax OR contains code markers (PHP tags, braces, etc.)
+      if (blockCode && (/[(){}\[\];=,:]/.test(blockCode) || /<\?|^\?>|^{{|^}}/.test(blockCode))) {
+        blocks.push({
           code: blockCode,
           rawMatch: blockCode,
           language: 'unformatted',
@@ -3494,26 +3565,13 @@ const TrustScanner = (() => {
             features: {}
           }
         });
-        blocks.push({
-          code: blockCode,
-          rawMatch: blockCode,  // Store FULL code, not truncated
-          language: 'unformatted',
-          isFormatted: false,
-          scoreObj: {
-            classification: 'code',
-            score: 4
-          }
-        });
-        if (CODE_DETECTION_CONFIG && CODE_DETECTION_CONFIG.LOG_SIGNAL_DETAILS) {
-          console.log('[TrustPrompt/CodeDetection] Extracted final code block: ' + blockCode.substring(0, 60));
-        }
       }
     }
     
     // If code was found (backticks or code lines), return immediately
-    if (inlineCodeBlocks.length > 0 || codeLines.length > 0) {
+    if (inlineCodeBlocks.length > 0 || blocks.length > 0) {
       if (CODE_DETECTION_CONFIG && CODE_DETECTION_CONFIG.LOG_SIGNAL_DETAILS) {
-        console.log('[TrustPrompt/CodeDetection] Found ' + (inlineCodeBlocks.length + codeLines.length) + ' code block(s) - skipping prose check');
+        console.log('[TrustPrompt/CodeDetection] Found ' + (inlineCodeBlocks.length + blocks.length) + ' code block(s) - skipping prose check');
       }
       return blocks;
     }
@@ -3548,9 +3606,21 @@ const TrustScanner = (() => {
 
       // Check if line exhibits code characteristics:
       const isIndented = /^(\s{4,}|\t)/.test(line);
-      const hasKeywords = detectCodeKeywords(trimmed).score > 0;
+      
+      // TEMPLATE VARIABLE FILTER: Don't treat template syntax as code
+      // e.g., "Authorization: Bearer {{ACCESS_TOKEN}}"
+      const isTemplateVariable = /\{\{[^}]*\}\}|\$\{[^}]+\}/.test(trimmed);
+      
+      // If the entire line is essentially a template variable, it's NOT code
+      if (isTemplateVariable && /^[^{}]*\{\{[^}]*\}\}|^\$\{[^}]+\}$/.test(trimmed)) {
+        // Skip this line from code detection
+        continue;
+      }
+      
+      const hasKeywords = !isTemplateVariable && detectCodeKeywords(trimmed).score > 0;
       const hasImports = detectImportStatements(trimmed).score > 0;
-      const hasBraces = (trimmed.match(/[{}]/g) || []).length > 0;
+      // Only count braces if NOT a template variable line
+      const hasBraces = !isTemplateVariable && (trimmed.match(/[{}]/g) || []).length > 0;
       const hasFnCalls = detectFunctionCalls(trimmed).count > 0;
       const hasSemi = trimmed.endsWith(';');
 
@@ -3732,6 +3802,17 @@ const TrustScanner = (() => {
           const capturedDigits = match[1] || match[2];
           if (capturedDigits) {
             effectiveMatch = capturedDigits; // Use only the 10-digit number
+          }
+        }
+
+        // SPECIAL HANDLING for passport pattern: Extract only the passport number
+        // The regex has a capture group for the passport number; use it instead of the full match
+        // This avoids capturing "Passport No.:" prefix alongside the actual number
+        if (pattern.id === "ph_id_passport") {
+          // match[1] = passport number from the regex capture group
+          const capturedNumber = match[1];
+          if (capturedNumber) {
+            effectiveMatch = capturedNumber; // Use only the passport number
           }
         }
 
@@ -4174,19 +4255,49 @@ const TrustScanner = (() => {
     const result = [...seen.values()];
     return result.filter(f => {
       // ── Credential containment: one secret, two matches ─────────────────────
-      // The api_key regex has a bare vendor-prefix alternative (sk-proj-...) and a
-      // labelled alternative (apiKey = '...'). Both match the same secret, so the
-      // bare match is a substring of the labelled one. Keep only the widest span
-      // per credential type so the secret is reported once.
+      // The api_key regex can produce two matches for the same secret:
+      //   1. Narrow: "sk-proj-..." (vendor-prefix only - PREFERRED)
+      //   2. Wide: "Authorization: 'Bearer sk-proj-...'" (with context - should be dropped)
+      // For API keys, keep the NARROW span (vendor-prefix) which is cleaner.
+      // For other credentials, keep the WIDE span as before.
       if (CREDENTIAL_CONTAINMENT_IDS.has(f.patternId)) {
         const selfText = f.rawMatch.trim();
-        const hasWiderSpan = result.some(other =>
-          other !== f &&
-          other.patternId === f.patternId &&
-          other.rawMatch.trim() !== selfText &&
-          other.rawMatch.trim().includes(selfText)
-        );
-        if (hasWiderSpan) return false;
+        
+        // Special handling for api_key: prefer the narrow span (vendor-prefix)
+        if (f.patternId === 'api_key') {
+          // Check if this is a vendor-prefix pattern (starts with known prefix)
+          const isVendorPrefix = /^(sk-proj-|sk-ant-|sk_live_|sk_test_|pk_|rk_live_|rk_test_|ghp_|gho_|ghu_|github_pat_|AKIA|ASIA|AIza|ya29\.|hf_|npm_)/.test(selfText);
+          
+          if (isVendorPrefix) {
+            // This is a clean vendor-prefix match - keep it, drop any wider spans
+            const hasWiderSpan = result.some(other =>
+              other !== f &&
+              other.patternId === f.patternId &&
+              other.rawMatch.trim() !== selfText &&
+              other.rawMatch.trim().includes(selfText)
+            );
+            if (hasWiderSpan) return true;  // KEEP this narrow one (drop wider)
+          } else {
+            // This is a labelled match - drop it if there's a narrower vendor-prefix
+            const hasNarrowerSpan = result.some(other =>
+              other !== f &&
+              other.patternId === f.patternId &&
+              other.rawMatch.trim() !== selfText &&
+              selfText.includes(other.rawMatch.trim()) &&
+              /^(sk-proj-|sk-ant-|sk_live_|sk_test_|pk_|rk_live_|rk_test_|ghp_|gho_|ghu_|github_pat_|AKIA|ASIA|AIza|ya29\.|hf_|npm_)/.test(other.rawMatch.trim())
+            );
+            if (hasNarrowerSpan) return false;  // DROP this wide one, prefer vendor-prefix
+          }
+        } else {
+          // For other credentials, keep the wider span (as before)
+          const hasWiderSpan = result.some(other =>
+            other !== f &&
+            other.patternId === f.patternId &&
+            other.rawMatch.trim() !== selfText &&
+            other.rawMatch.trim().includes(selfText)
+          );
+          if (hasWiderSpan) return false;
+        }
       }
 
       if (f.patternId === 'ph_id_sss') {
@@ -4399,6 +4510,13 @@ const TrustScanner = (() => {
   function isCodeSegment(text) {
     if (!text || typeof text !== 'string') return false;
     
+    // TEMPLATE VARIABLE FILTER: Don't flag template variables as code
+    // e.g., "Authorization: Bearer {{ACCESS_TOKEN}}", "${VAR_NAME}", etc.
+    if (/^\s*[^{}]*\{\{[^}]*\}\}|^\s*\$\{[^}]+\}/.test(text)) {
+      console.log(`[Code Density] Text: "${text.substring(0, 50)}..." - Score: 0/8 - Indicators: (template variable, not code) - IsCode: false`);
+      return false;
+    }
+    
     // Count code indicators
     const indicators = {
       hasAssignment: /\s*=\s*/.test(text),
@@ -4432,7 +4550,35 @@ const TrustScanner = (() => {
     // MULTI-LEVEL APPROACH TO EXTRACT CODE FROM PROSE
     // ════════════════════════════════════════════════════════════════════════════
     
-    // ── LEVEL 1: Direct Declaration Patterns (const/let/var) ──
+    // ── LEVEL 1: Multi-Statement Code Blocks (handle single-line or joined statements) ──
+    // These patterns capture MULTIPLE statements on one line or compound code blocks
+    // Priority: Look for const/let/var FOLLOWED by a function/arrow function on same/next line
+    const multiStatementPatterns = [
+      // Match: const x = "..."; function name() { ... }
+      // The key: use [\s\S]*? (non-greedy match of any character including newlines)
+      // between const/let/var and the closing } to capture nested braces
+      /\bconst\s+[\w$]+\s*=\s*["'][^"']*["']\s*;?\s*function\s+[\w$]+\s*\([^)]*\)\s*\{[\s\S]*?\};?/i,
+      /\blet\s+[\w$]+\s*=\s*["'][^"']*["']\s*;?\s*function\s+[\w$]+\s*\([^)]*\)\s*\{[\s\S]*?\};?/i,
+      /\bvar\s+[\w$]+\s*=\s*["'][^"']*["']\s*;?\s*function\s+[\w$]+\s*\([^)]*\)\s*\{[\s\S]*?\};?/i,
+      /\bconst\s+[\w$]+\s*=\s*["'][^"']*["']\s*;?\s*(?:return|async)\s+[\s\S]*?;/i,
+    ];
+    
+    for (const pattern of multiStatementPatterns) {
+      const match = text.match(pattern);
+      if (match) {
+        console.log(`[Code Extraction] ✓ LEVEL 1a (Multi-Statement): Found multi-statement block`);
+        // For multi-statement patterns, expand to include all nested braces
+        const extractedFull = extractFullCodeBlock(text, match.index);
+        if (extractedFull && extractedFull.length > match[0].length) {
+          console.log(`[Code Extraction] ✓ LEVEL 1a expanded from ${match[0].length} to ${extractedFull.length} chars: "${extractedFull.substring(0, 60)}..."`);
+          return extractedFull.trim();
+        }
+        console.log(`[Code Extraction] ✓ LEVEL 1a: "${match[0].substring(0, 60)}..."`);
+        return match[0].trim();
+      }
+    }
+    
+    // ── LEVEL 1b: Direct Declaration Patterns (const/let/var) ──
     // These are ALWAYS code, highest confidence
     const declarationPatterns = [
       /\bconst\s+[\w$]+\s*=\s*["']([^"']*?)["']\s*;?/i,     // const x = "value";
@@ -4447,12 +4593,73 @@ const TrustScanner = (() => {
     for (const pattern of declarationPatterns) {
       const match = text.match(pattern);
       if (match) {
-        console.log(`[Code Extraction] ✓ LEVEL 1 (Declaration): "${match[0].substring(0, 60)}..."`);
+        console.log(`[Code Extraction] ✓ LEVEL 1b (Declaration): "${match[0].substring(0, 60)}..."`);
         return match[0].trim();
       }
     }
+
+// Helper function to expand a code match to include complete function/statement blocks
+  // This finds balanced braces/brackets starting from the given index
+  function extractFullCodeBlock(text, matchStartIndex) {
+    if (!text || matchStartIndex === undefined || matchStartIndex < 0) return text;
     
-    // ── LEVEL 2: Assignment After Punctuation (Question Mark / Colon / Period) ──
+    // Find the first opening brace ({) after the match starts
+    // This is where the actual code block begins
+    let braceStartIndex = text.indexOf('{', matchStartIndex);
+    if (braceStartIndex === -1) {
+      // No opening brace found, return the whole text
+      return text.substring(matchStartIndex).trim();
+    }
+    
+    // Start counting from the first {
+    let braceBalance = 0;
+    let inString = false;
+    let stringChar = null;
+    let codeEnd = matchStartIndex;
+    
+    for (let i = braceStartIndex; i < text.length; i++) {
+      const char = text[i];
+      const prevChar = i > 0 ? text[i - 1] : '';
+      
+      // Handle string literals (don't count braces inside strings)
+      if ((char === '"' || char === "'" || char === '`') && prevChar !== '\\') {
+        if (!inString) {
+          inString = true;
+          stringChar = char;
+        } else if (char === stringChar) {
+          inString = false;
+          stringChar = null;
+        }
+        codeEnd = i + 1;
+        continue;
+      }
+      
+      // Track braces (only if not in string)
+      if (!inString) {
+        if (char === '{') {
+          braceBalance++;
+        } else if (char === '}') {
+          braceBalance--;
+        }
+      }
+      
+      codeEnd = i + 1;
+      
+      // Check if all braces are closed
+      if (braceBalance === 0 && i > braceStartIndex) {
+        // Found a point where braces are balanced
+        // Continue a bit more to catch trailing semicolons
+        if (i + 1 < text.length && text[i + 1] === ';') {
+          codeEnd = i + 2;
+        }
+        break;
+      }
+    }
+    
+    // Return from the original match start to the balanced closing brace
+    return text.substring(matchStartIndex, codeEnd).trim();
+  }
+
     // Pattern: "question? var = value" or "text: var = value"
     // The punctuation BEFORE the assignment strongly suggests code follows
     const postPunctuationPattern = /[?:\.]\s*(\w+\s*=\s*["'][^"']*["']\s*;?)/i;
@@ -4566,10 +4773,14 @@ const TrustScanner = (() => {
         /^\s*(?:SELECT|INSERT|UPDATE|DELETE)\s+/i,                             // SQL
         /^\s*const\s+\w+\s*=|^\s*let\s+\w+\s*=|^\s*var\s+\w+\s*=/,             // const/let/var
         /^\s*[\w$]+\s*=\s*\{|^\s*[\w$]+\s*=\s*\[/,                             // object/array literal assignment
-        /^\s*[\w$]+\s*=\s*["'][^"']*["']\s*;?\s*$/,                            // variable assignment
+        /^\s*[\w$]+\s*=\s*(?:"[^"]*"|'[^']*'|\{[^}]*\}|\[[^\]]*\]|\d+|true|false|null|undefined|[\w$]+)\s*;?\s*$/,  // any assignment
         /^\s*function\s+|^\s*class\s+|^\s*async\s+|^\s*await\s+/,              // keywords
         /^\s*import\s+|^\s*export\s+|^\s*from\s+/,                             // module keywords
         /^\s*if\s*\(|^\s*for\s*\(|^\s*while\s*\(|^\s*try\s*\{|^\s*catch\s*\(/, // control flow
+        /^\s*(?:return|break|continue)(?:\s|$)/,                               // return/break/continue (any indentation)
+        /^\s*(?:print|console\.log)\s*\(/,                                      // Python print / JS console.log
+        /^\s*echo\s+/,                                                          // PHP echo
+        /^\s*<\?php|^\s*\?>/,                                                   // PHP tags
         /^\s*\}/,                                                               // closing brace
         /^\s*\/\/|^\s*\/\*|^\s*\*|^\s*#/,                                      // comments
       ];
@@ -4619,22 +4830,48 @@ const TrustScanner = (() => {
       let cleanedMatch = codeLines.join('\n').trim();
       console.log(`[TrustPrompt/scanner] Cleaned block: removed ${lines.length - codeLines.length} prose lines, kept ${codeLines.length} code lines`);
       
-      // ── EXTRACT PURE CODE FROM MIXED PROSE + CODE ──
-      // If the cleaned match still contains prose mixed with code, extract only the code part
-      // Examples: "is this code? const x = 5;" → "const x = 5;"
-      const furtherExtracted = extractCodeFromMixedText(cleanedMatch);
-      if (furtherExtracted && furtherExtracted.length > 0 && furtherExtracted !== cleanedMatch) {
-        console.log(`[TrustPrompt/scanner] Further extracted: "${furtherExtracted.substring(0, 50)}..."`);
-        cleanedMatch = furtherExtracted;
+      // ── SKIP: Don't re-extract code from already-extracted blocks ──
+      // Our improved block extraction already handles grouping multi-statement code correctly.
+      // The old extractCodeFromMixedText function was designed for extracting code from prose
+      // (e.g., "is this correct? function foo() {...}"), but it removes lines from already-clean
+      // blocks (e.g., removes "const items = [];" when extracting a function).
+      // 
+      // DECISION: If the block was properly extracted by extractUnformattedCodeBlocks, 
+      // keep it as-is. Only extract from prose if the block still contains obvious prose markers.
+      
+      let furtherExtracted = cleanedMatch;
+      
+      // Only attempt extraction if block DEFINITELY contains prose (question marks, imperative sentences)
+      const containsProseMarkers = /^(is|can|what|how|does|why|should|please|try|here|show|look|find)\s+/i.test(cleanedMatch) ||
+                                   /[?!]\s*(const|let|var|function|async|import)/.test(cleanedMatch);
+      
+      if (containsProseMarkers) {
+        const extracted = extractCodeFromMixedText(cleanedMatch);
+        if (extracted && extracted.length > 0 && extracted !== cleanedMatch) {
+          // Only use extraction if it preserved key code structures
+          if (extracted.includes('function') || extracted.includes('class') || extracted.includes('=>') || extracted.includes('const') || extracted.includes('let') || extracted.includes('var')) {
+            furtherExtracted = extracted;
+            console.log(`[TrustPrompt/scanner] Further extracted: "${furtherExtracted.substring(0, 50)}..."`);
+          }
+        }
+      } else {
+        console.log(`[TrustPrompt/scanner] Block looks clean, skipping re-extraction`);
       }
+      
+      cleanedMatch = furtherExtracted;
       
       // ── SKIP: If block contains ONLY a variable assignment with an ID ──
       // Pattern: check if the block is essentially just "var = "id"" 
+      // But allow it if there's also a function or other code after it
       const singleLineVarAssignmentPattern = /^\s*[\w$]+\s*=\s*["'][^"']*["']\s*;?\s*$/;
       
-      // If the ONLY code-like line is a variable assignment, skip source_code detection
-      if (codeLines.length === 1 && singleLineVarAssignmentPattern.test(codeLines[0].trim())) {
-        console.log(`[TrustPrompt/scanner] Skipping source_code detection for single-line variable assignment: ${codeLines[0]}`);
+      // If the ONLY code-like line is a variable assignment AND nothing else follows, skip
+      // But if there's a function or other statements, keep it
+      const hasOnlyVarAssignment = codeLines.length === 1 && singleLineVarAssignmentPattern.test(codeLines[0].trim());
+      const hasFunctionOrComplexCode = /function\s+|=>|return\s+|async\s+/.test(cleanedMatch);
+      
+      if (hasOnlyVarAssignment && !hasFunctionOrComplexCode) {
+        console.log(`[TrustPrompt/scanner] Skipping source_code detection for simple variable assignment: ${codeLines[0]}`);
         continue; // Skip to next block - don't create source_code finding
       }
       
@@ -5288,7 +5525,18 @@ const TrustScanner = (() => {
 
             if (category === 'ph_ids') {
               // Determine which Philippine ID type it is
-              if (/\d{2}-\d{7}-\d/.test(matchText)) {
+              // Order matters: Check UMID (4-7-1) before SSS (2-7-1) to avoid false positives
+              if (/\d{4}-\d{7}-\d/.test(matchText)) {
+                patternId = 'ph_id_umid';
+                label = 'UMID (Unified Multi-Purpose ID)';
+                sanitizeFunc = (m) => {
+                  const digits = m.replace(/[^\d]/g, "");
+                  if (digits.length === 12) {
+                    return digits.slice(0, 4) + "-" + "*".repeat(7) + "-" + digits.slice(-1);
+                  }
+                  return "[REDACTED-UMID]";
+                };
+              } else if (/\d{2}-\d{7}-\d/.test(matchText)) {
                 patternId = 'ph_id_sss';
                 label = 'SSS (Social Security System)';
                 sanitizeFunc = (m) => {
@@ -5297,16 +5545,6 @@ const TrustScanner = (() => {
                     return digits.slice(0, 2) + "-" + "*".repeat(7) + "-" + digits.slice(-1);
                   }
                   return "[REDACTED-SSS]";
-                };
-              } else if (/\d{4}\s\d{7}\s\d/.test(matchText)) {
-                patternId = 'ph_id_umid';
-                label = 'UMID (Unified Multi-Purpose ID)';
-                sanitizeFunc = (m) => {
-                  const digits = m.replace(/[^\d\s]/g, "");
-                  if (digits.length === 12) {
-                    return digits.slice(0, 4) + " " + "*".repeat(7) + " " + digits.slice(-1);
-                  }
-                  return "[REDACTED-UMID]";
                 };
               } else if (/\d{4}-\d{4}-\d{4}-\d{4}/.test(matchText)) {
                 patternId = 'ph_id_philid';

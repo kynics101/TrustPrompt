@@ -51,6 +51,7 @@ importScripts(
 );
 
 <<<<<<< HEAD
+<<<<<<< HEAD
 // ── NER Model Caching (Performance Optimization) ──────────────────────────────
 // The NER model (transformer) is loaded once on first scan and cached in worker memory.
 // This eliminates 600-1000ms model loading time on subsequent scans.
@@ -914,11 +915,14 @@ function shouldRunPathC(rawText, pathAFindings, pathBFindings) {
 
 // ── Message handler ───────────────────────────────────────────────────────────
 
+=======
+>>>>>>> 50d263ed3fbae3210a20a500c56f0218103b6eb2
 self.onmessage = async function (e) {
   const { type, rawText, scanId, debug } = e.data || {};
   if (type !== "SCAN") return;
   self.TP_DEBUG = debug === true;
 
+<<<<<<< HEAD
   const t0 = performance.now();
 
   // Initialize pattern regexes (compile once on first scan)
@@ -970,6 +974,23 @@ self.onmessage = async function (e) {
       // Silent error handling — no logging
       pathCFindings = [];
     }
+=======
+  try {
+    const r = await TrustScanner.scan(rawText);
+    self.postMessage({
+      type:             "RESULT",
+      scanId,
+      findings:         r.findings,
+      riskLevel:        r.riskLevel,
+      score:            r.score,
+      governance:       r.governance,
+      normalisedText:   r.normalisedText,
+      wasCapsConverted: r.wasCapsConverted,
+      elapsedMs:        r.elapsedMs,
+    });
+  } catch (err) {
+    self.postMessage({ type: "ERROR", scanId, message: String((err && err.message) || err) });
+>>>>>>> 50d263ed3fbae3210a20a500c56f0218103b6eb2
   }
 
   // ── Merge, dedupe, suppress placeholders, and score

@@ -1028,6 +1028,25 @@ const ciLiteral = (w) => w.replace(/[A-Za-z]/g, c => `[${c.toLowerCase()}${c.toU
 const _areaMarkerCI = PH_AREA_MARKERS.map(ciLiteral).join("|");
 const _areaStopCI = PH_AREA_FOLLOW_STOPWORDS.map(ciLiteral).join("|");
 
+// Stopwords that also begin real place names ("Brgy. Bagong Silang", "Brgy. New Era",
+// "Brgy. Old Balara", "Barangay General Luna"). In prose they are lowercase
+// ("barangay new policy"); as a name they are Capitalized AND followed by a second
+// Capitalized word. That exact shape is accepted, so the stopword list keeps
+// rejecting prose without rejecting these barangays.
+const PH_AREA_NAME_LEADERS = ["New", "Old", "Main", "Upper", "Lower", "First", "Second", "Third", "General", "Bagong"];
+const _areaLeaderCap = "(?:" + PH_AREA_NAME_LEADERS.join("|") + ")";
+// Regex source. Use right after an area marker; passes unless the next word is a stopword.
+// Case-sensitive on purpose: the lookahead needs real capitals.
+// The second word must itself be neither a stopword nor a street type, so "Main Street",
+// "Main Office" and "New Policy" still read as prose / a street, not as a barangay name.
+const _areaSecondOk = "(?!(?:" + _areaStopCI + "|" + PH_STREET_TYPES.map(ciLiteral).join("|") + ")\\b)[A-Z]";
+const _areaStopGuard = "(?:(?=" + _areaLeaderCap + "\\b[ \\t]+" + _areaSecondOk + ")|(?!(?:" + _areaStopCI + ")\\b))";
+/** True when the word after an area marker is a Capitalized name leader followed by a Capitalized word. */
+function isAreaNameLeaderPhrase(word, nextWord) {
+  return !!word && !!nextWord && PH_AREA_NAME_LEADERS.includes(word) &&
+    new RegExp("^" + _areaSecondOk).test(nextWord + " ");
+}
+
 /**
  * Structural validator for a street-level PH address candidate.
  * Receives the raw matched span (the regex already required an anchor; this is
@@ -1081,7 +1100,7 @@ function structuralValidatePHStreetAddress(raw) {
   //    The check is case-sensitive; the marker and the stopword list are matched
   //    case-insensitively through ciLiteral(), so "Captain" and "captain" are both
   //    rejected as a name.
-  if (new RegExp(`\\b(?:${_areaMarkerCI})\\.?\\s+(?!(?:${_areaStopCI})\\b)[A-Z0-9][\\w-]*`).test(s)) {
+  if (new RegExp(`\\b(?:${_areaMarkerCI})\\.?\\s+${_areaStopGuard}[A-Z0-9][\\w-]*`).test(s)) {
     return true;
   }
   // 4. Labeled field with content
@@ -1484,73 +1503,118 @@ const TRUSTPROMPT_PATTERNS = [
     // "...Cainta and the rent is overdue" stops before "and"), so prose does not
     // leak in. Defined once and appended to the street/number alternatives.
     regex: (() => {
-      const STREET = "(?:Street|St|Avenue|Ave|Road|Rd|Boulevard|Blvd|Drive|Dr|Lane|Ln|Highway|Hwy|Extension|Ext)";
-      const AREA = "(?:Barangay|Brgy|Subdivision|Subd|Purok|Sitio)";
-      // Common words that follow an area marker in prose ("barangay captain",
-      // "barangay in Batanes", "barangay hall") — these are NOT place names, so
-      // alternative B rejects them via a negative lookahead. Mirrors
-      // PH_AREA_FOLLOW_STOPWORDS used by the structural validator.
-      const AREA_STOP = "(?!(?:" + _areaStopAlt + ")\\b)";
-      // One trailing component: ", [area marker ]Title-Case token(s)".
-      // The negative lookahead blocks common connectors that may follow a comma
-      // ("..., and the rent...") — needed because the /i flag makes [A-Z] match
-      // any case, so without it a lowercase "and" could be consumed.
-      const NOT_CONNECTOR = "(?!(?:and|or|but|the|a|an|with|for|then|so|which|who|that|is|are|was|were|near|beside|behind|across|along|at|in|on|by|to|from|please|can|could|i|we|you|my|our|just|also)\\b)";
-      // Lookbehind placed before a token separator: the previous character must not
-      // be a sentence-ending ".", unless it closes an address abbreviation
-      // ("St.", "Brgy.", "Sto."). Without it the span ran past the sentence end:
-      // "...Cainta. I play guitar" was captured as "...Cainta. I play".
-      const NO_SENT_END = "(?<=\\b(?:Sto|Sta|St|Ave|Blvd|Rd|Dr|Ln|Hwy|Ext|Brgy|Subd|Bldg|Blk|Mt|Jr|Sr)\\.|[^.])";
-      const CONT = "(?:\\s*,\\s*" + NOT_CONNECTOR + "(?:" + AREA + "\\.?\\s+)?[A-Z][\\w.-]*(?:" + NO_SENT_END + "\\s+" + NOT_CONNECTOR + "[A-Z][\\w.-]*){0,2}){0,4}";
+      // Case-sensitive on purpose. The old /i flag made [A-Z] match any lowercase
+      // word, so a token run continued through prose ("Makati City please call"
+      // was captured as "... Cityplease call"). Keywords are matched
+      // case-insensitively with ciLiteral() instead.
+      const ws = (...w) => w.map(ciLiteral).join("\\s+");
+      const alt = (arr) => "(?:" + arr.map(ciLiteral).join("|") + ")";
+      const STREET = alt(PH_STREET_TYPES);
+      const AREA = alt(PH_AREA_MARKERS);
+      const UNIT = alt(PH_UNIT_MARKERS);
+      const NUMBERED_SUB = alt(["Zone", "Sector", "Phase", "Block", "Blk", "Lot", "Unit", "Bldg", "Building", "Floor", "Flr", "Rm", "Room"]);
+      // Words that cannot start a new component after a comma ("..., and the rent").
+      const AREA_STOP = _areaStopGuard;
+      const CONNECTORS = alt(["and", "or", "but", "the", "a", "an", "with", "for", "then", "so", "which", "who", "that", "is", "are", "was", "were", "near", "beside", "behind", "across", "along", "at", "in", "on", "by", "to", "from", "please", "pls", "kindly", "thanks", "can", "could", "i", "we", "you", "my", "our", "just", "also", "call", "text", "if", "when", "since", "because", "while", "after", "before", "where", "what", "how", "why", "will", "would", "should", "it", "its", "this", "these", "those", "there", "here", "has", "have", "had", "do", "does", "did", "not"]);
+      const NOT_CONNECTOR = "(?!" + CONNECTORS + "\\b)";
+      // A "." ends the sentence unless it closes an address abbreviation ("St.", "Brgy.").
+      const NO_SENT_END = "(?<=\\b" + alt(["Sto", "Sta", "St", "Ave", "Blvd", "Rd", "Dr", "Ln", "Hwy", "Ext", "Brgy", "Subd", "Bldg", "Blk", "Mt", "Jr", "Sr"]) + "\\.|[^.])";
+
+      // Components that may follow a comma in an address. Each one is a whole
+      // unit, so a span never ends in the middle of a number or a street:
+      //   CONT_AREA     area marker + name or number   ("Brgy. Pinagsama", "Purok 3")
+      //   CONT_NUMBERED sub-area with a number          ("Zone 2", "Blk 5", "Unit 9B")
+      //   CONT_STREET   number + street name + type     ("31 Orchid Drive")
+      //   CONT_TOKENS   1-3 capitalised words           ("Narra Tower", "Makati City")
+      // A name token stops before a request word glued to it without a space
+      // ("Makati Cityplease call" -> "Makati City"). The word boundary keeps real
+      // names such as "Pleasant" or "Callaway" intact.
+      // "please" has no boundary check so "Cityplease call" stops too; "call" needs one
+      // so "Macallan" is not cut.
+      const GLUED_REQUEST = alt(["please", "pls", "kindly", "thanks"]);
+      const WORD = "(?:(?!" + GLUED_REQUEST + "|" + ciLiteral("call") + "\\b)[\\w.\\u00C0-\\u024F-])";
+      // A component is written in one case. Capitalized words continue freely
+      // ("Makati City"). Lowercase words, common in chat ("brgy. san roque,
+      // cainta"), are accepted only as a whole component: each word passes the
+      // stopword / connector guards, and the component must end at punctuation,
+      // the end of the text, or right before a connector. So "cebu city and the
+      // flood" keeps "cebu city", and "manila please call me" keeps "manila".
+      const LOWER_END = "(?=\\s*(?:[,.;:!?)]|$)|\\s+" + CONNECTORS + "\\b)";
+      const LOWER_WORD = AREA_STOP + NOT_CONNECTOR + "[a-z]" + WORD + "*";
+      // A comma component names a locality, so place nouns are allowed in it
+      // ("cebu city", "laguna province"); the rest of the area stopwords still apply.
+      const PLACE_NOUNS = new Set(["city", "province", "municipality", "region", "district", "zone", "area", "ward", "sector", "phase", "extension"]);
+      const COMP_STOP = "(?!(?:" + PH_AREA_FOLLOW_STOPWORDS.filter(w => !PLACE_NOUNS.has(w)).map(ciLiteral).join("|") + ")\\b)";
+      const COMP_LOWER_WORD = COMP_STOP + NOT_CONNECTOR + "[a-z]" + WORD + "*";
+      // A capitalised run may end with the number of a numbered section right after a
+      // numbering word: "Camella Homes Phase 2", "Villa Zone 3", "Phase II". The number
+      // is only taken after those words, so "Makati City 2025" stays out of the span.
+      const CAP_RUN = "[A-Z]" + WORD + "*(?:" + NO_SENT_END + "\\s+" + NOT_CONNECTOR + "[A-Z]" + WORD + "*){0,2}" +
+        "(?:(?<=\\b" + NUMBERED_SUB + ")\\s+(?:#?\\d+[A-Za-z]?|[IVX]{1,4})\\b)?";
+      const LOWER_RUN = LOWER_WORD + "(?:\\s+" + LOWER_WORD + "){0,2}" + LOWER_END;
+      const COMP_LOWER_RUN = COMP_LOWER_WORD + "(?:\\s+" + COMP_LOWER_WORD + "){0,2}" + LOWER_END;
+      const CONT_TOKENS = "(?:" + CAP_RUN + "|" + COMP_LOWER_RUN + ")";
+      const CONT_AREA = AREA + "\\.?\\s+" + AREA_STOP + "(?:" +
+        "[A-Z0-9]" + WORD + "*(?:" + NO_SENT_END + "\\s+" + AREA_STOP + NOT_CONNECTOR + "[A-Z]" + WORD + "*){0,2}" +
+        "|" + LOWER_RUN +
+        "|\\d+[A-Za-z]?\\b" +
+      ")";
+      const CONT_NUMBERED = NUMBERED_SUB + "\\.?\\s*#?\\s*\\d+(?:-?[A-Za-z])?\\b";
+      const CONT_STREET = "\\d+[A-Za-z]?\\s+(?:" + NOT_CONNECTOR + "[A-Za-z][\\w.\\u00C0-\\u024F-]*\\s+){1,3}" + STREET + "\\b\\.?";
+      const STREET_NAME = "(?:" + NOT_CONNECTOR + "[A-Za-z][\\w.\\u00C0-\\u024F-]*\\s+){1,3}" + STREET + "\\b\\.?";
+      // A comma component that is a nationality word ("..., Dumaguete City, Filipino.")
+      // is a separate disclosure, so it does not extend the address span. The
+      // nationality is still reported by the gazetteer.
+      const NATIONALITY_COMP_STOP = "(?!(?:" + ["Filipino", "Filipina", "Pilipino", "Pilipina", "Pinoy", "Pinay",
+        "Chinese", "Japanese", "Korean", "Vietnamese", "Indonesian", "Malaysian", "Singaporean", "American",
+        "British", "Australian", "Canadian", "Indian", "Thai", "Taiwanese", "German", "French", "Spanish",
+        "Italian", "Russian", "Mexican", "Brazilian"].map(ciLiteral).join("|") + ")\\b)";
+      const CONT = "(?:\\s*,\\s*" + NOT_CONNECTOR + NATIONALITY_COMP_STOP + "(?:" + CONT_AREA + "|" + CONT_NUMBERED + "|" + CONT_STREET + "|" + CONT_TOKENS + ")){0,5}";
+
+      const UNIT_RUN = UNIT + "\\.?\\s*#?\\s*\\d+(?:-?[A-Za-z])?";
+      const LOCALITY_HINTS = ["Manila", "Quezon", "Makati", "Caloocan", "Las Piñas", "Pasig", "Cainta", "Antipolo", "Bacoor", "Cavite", "Laguna", "Bulacan", "Pampanga", "San Juan", "Valenzuela", "Parañaque", "Muntinlupa", "Marikina", "Pasay", "Taguig", "Pateros", "Navotas", "Malabon", "Unit", "Block", "Building", "Subdivision", "Road", "Avenue", "Boulevard"];
+
       return new RegExp(
         "(?:" +
-          // A. number [unit run] name(s) street-type (+ continuation)
-          // The street NAME is required ({1,3}): a bare "3 Dr." / "2 Ave" / "5 Ext"
-          // is a count + abbreviation ("3 Dr. appointments"), not an address.
-          "\\b(?:Blk|Block|Lot|Unit|No)\\.?\\s*\\d+[A-Za-z]?(?:[,\\s]+(?:Blk|Block|Lot|Unit)\\.?\\s*\\d+[A-Za-z]?)*[\\s,]+(?:[A-Za-z][\\w.-]*\\s+){1,3}" + STREET + "\\b\\.?" + CONT +
+          // A. number-led address: "Blk 5 Lot 12 Mabini Ave." / "123 Rizal St."
+          //    The street NAME is required ({1,3}) so "3 Dr. appointments" is not an address.
+          "\\b" + alt(["Blk", "Block", "Lot", "Unit", "No"]) + "\\.?\\s*\\d+[A-Za-z]?(?:[,\\s]+" + alt(["Blk", "Block", "Lot", "Unit"]) + "\\.?\\s*\\d+[A-Za-z]?)*[\\s,]+(?:[A-Za-z][\\w.\\u00C0-\\u024F-]*\\s+){1,3}" + STREET + "\\b\\.?" + CONT +
           "|" +
-          "\\b\\d+[A-Za-z]?[\\s,]+(?:[A-Za-z][\\w.-]*\\s+){1,3}" + STREET + "\\b\\.?" + CONT +
+          "\\b\\d+[A-Za-z]?[\\s,]+(?:" + NOT_CONNECTOR + "[A-Za-z][\\w.\\u00C0-\\u024F-]*\\s+){1,3}" + STREET + "\\b\\.?" + CONT +
           "|" +
-          // B. area marker + PROPER-NOUN name (+ continuation).
-          //    AREA_STOP rejects a following common word so "barangay captain"
-          //    and "barangay in Batanes" are NOT treated as an address.
-          //    Each extra name token is also checked against the stopword list so the
-          //    span stops before "is a" / "play basketball" instead of swallowing them.
-          "\\b" + AREA + "\\.?\\s+" + AREA_STOP + "[A-Za-z0-9][\\w.-]*(?:" + NO_SENT_END + "\\s+" + AREA_STOP + "[A-Za-z0-9][\\w.-]*){0,2}" + CONT +
+          // B. area marker + proper-noun name (+ continuation).
+          //    AREA_STOP rejects "barangay captain", "barangay in Batanes", etc.
+          "\\b" + AREA + "\\.?\\s+" + AREA_STOP + "[A-Za-z0-9][\\w.\\u00C0-\\u024F-]*(?:" + NO_SENT_END + "\\s+" + AREA_STOP + "[A-Za-z0-9][\\w.\\u00C0-\\u024F-]*){0,2}" + CONT +
           "|" +
-          // C. unit/building marker + a NUMERIC identifier (+ optional building name)
-          //    The identifier must contain a digit (e.g. "4B", "5", "12") so common
-          //    words like "Lot of", "Unit tests", "Block diagram" do NOT match.
-          //    Chained markers ("Lot 5 Block 3 Phase 2") and the following building /
-          //    subdivision name are kept in ONE span, then the continuation consumes
-          //    ", City, Province". Free tokens are stopword-guarded so "unit 4 tests
-          //    and ..." does not run on. The structural validator additionally
-          //    requires corroboration for a lone "Unit 4".
-          "\\b(?:Unit|Blk|Block|Lot|Bldg|Building|Floor|Flr|Rm|Room|Phase)\\.?\\s*#?\\s*\\d+(?:-?[A-Za-z])?" +
-            "(?:[,\\s]+(?:Unit|Blk|Block|Lot|Bldg|Building|Floor|Flr|Rm|Room|Phase)\\.?\\s*#?\\s*\\d+(?:-?[A-Za-z])?)*" +
-            "(?:" + NO_SENT_END + "[,\\s]+" + AREA_STOP + "[A-Za-z0-9][\\w.-]*){0,3}" +
-            "(?:\\s+" + STREET + "\\b\\.?)?" + CONT +
+          // C. unit / block / lot marker with a numeric id, chained markers, an optional
+          //    building name, then the shared continuation. The structural validator still
+          //    requires corroboration for a lone "Unit 4" (course unit, exam block).
+          "\\b" + UNIT_RUN + "(?:[,\\s]+" + UNIT_RUN + ")*" +
+          "(?:\\s+" + AREA_STOP + CAP_RUN + ")?" +
+          "(?:\\s+" + STREET + "\\b\\.?)?" + CONT +
           "|" +
-          // D. labeled address field
-          // Only match if followed by typical address components:
-          // - Street names (Rizal, Mabini, etc.)
-          // - Unit/building prefixes (Unit, Blk, Floor, etc.)
-          // - Area markers (Brgy, Subdivision, etc.)
-          // - City/town names (Manila, Quezon, etc.)
-          // NOT just any hex string like MAC addresses (20-0B-74-46-74-46)
-          "\\baddress\\s*[:=]\\s*(?=" +
-            "(?:[A-Za-z0-9]+\\s+)+(?:" + STREET + "|" + AREA + "|Street|Avenue|Road|Boulevard|Unit|Block|Building|Brgy|Subdivision|Purok|Sitio|" +
-            // Common city/municipality names in PH
-            "Manila|Quezon|Makati|Caloocan|Las Piñas|Pasig|Cainta|Antipolo|Bacoor|Cavite|Laguna|Bulacan|Pampanga|" +
-            "San Juan|Valenzuela|Parañaque|Muntinlupa|Marikina|Pasay|Taguig|Pateros|Navotas|Malabon" +
-          ")\\b)" +
-          "[A-Za-z0-9][^.!?\\n]{2,80}" +
+          // D. labeled address field: only when followed by a recognisable address component.
+          //    NOT just any hex string like MAC addresses (20-0B-74-46-74-46).
+          // Capture group 1 is the value only. The "Address:" label (and a word
+          // before it such as "Billing") stays out of the finding and the display.
+          "\\b" + ws("address") + "\\s*[:=]\\s*(?=(?:[A-Za-z0-9]+\\s+)+(?:" + STREET + "|" + AREA + "|" + LOCALITY_HINTS.map(ciLiteral).join("|") + ")\\b)" + "(" +
+          // The value is read with the same component grammar as the other
+          // alternatives (CONT_*), not as free text. Free text stopped at the
+          // first "." ("Address: 123 Rizal St., Brgy. San Roque" split into two
+          // findings at "St.") and ran into prose when there was no period
+          // ("..., Manila please call me").
+          // A value may chain parts with spaces before the first comma
+          // ("Blk 5 Lot 12 Mabini Ave"), so a street name + street type also counts
+          // as a part after a number.
+          "(?:" + CONT_STREET + "|" + CONT_NUMBERED + "|" + CONT_AREA + "|" + CONT_TOKENS + ")" +
+          "(?:[ \\t,]+(?:" + CONT_STREET + "|" + CONT_NUMBERED + "|" + STREET_NAME + "|" + CONT_AREA + ")){0,3}" + CONT + ")" +
           "|" +
-          // E. residence cue + street name + street-type (no number) (+ continuation)
-          // Uses capture group to extract only the address part (without the cue)
-          "\\b(?:I\\s+live\\s+(?:at|in)|I\\s+reside\\s+(?:at|in)|my\\s+(?:home\\s+)?address\\s+is|located\\s+at|residing\\s+at)\\s+((?:[A-Za-z][\\w.-]*\\s+){1,3}" + STREET + "\\b\\.?" + CONT + ")" +
+          // E. residence cue + street name + street-type, no number (+ continuation).
+          //    Capture group 1 is the address without the cue.
+          "\\b(?:" + ws("I", "live") + "\\s+" + alt(["at", "in"]) + "|" + ws("I", "reside") + "\\s+" + alt(["at", "in"]) + "|" + ws("my") + "\\s+(?:home\\s+)?" + ws("address") + "\\s+" + ciLiteral("is") + "|" + ws("located") + "\\s+" + ciLiteral("at") + "|" + ws("residing") + "\\s+" + ciLiteral("at") + ")\\s+" +
+          "((?:[A-Za-z][\\w.\\u00C0-\\u024F-]*\\s+){1,3}" + STREET + "\\b\\.?" + CONT + ")" +
         ")",
-        "gi"
+        "g"
       );
     })(),
     // Moderate (Significant) — base score 5. The display `risk` must match the
@@ -1585,7 +1649,11 @@ const TRUSTPROMPT_PATTERNS = [
         // Collect all potential next words to check
         const wordsToCheck = new Set();
         if (wordAfterBrgy && wordAfterBrgy[1]) {
-          wordsToCheck.add(wordAfterBrgy[1]);
+          // "Brgy. Bagong Silang" / "Brgy. New Era": a Capitalized name leader followed by
+          // a Capitalized word is a place name, not prose, so it is not checked as a stopword.
+          const orig = rawMatch.match(/\b(?:barangay|brgy)\b\.?\s+([A-Za-z]+)\s+([A-Za-z]+)/i);
+          const isNamePhrase = !!orig && isAreaNameLeaderPhrase(orig[1], orig[2]);
+          if (!isNamePhrase) wordsToCheck.add(wordAfterBrgy[1]);
         }
         // The word AFTER the match only matters for a bare "Brgy. X" mention. A
         // full multi-part address ("45 Mabini St., Brgy. San Roque, Cainta.") ends

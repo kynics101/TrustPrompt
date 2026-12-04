@@ -71,7 +71,7 @@
   const NATIONALITY_ANCHORS = [
     /\bi\s+am\s+(?:a|an)\b.*\b(?:catholic|muslim|christian|buddhist|filipino|ilocano|cebuano|bicolano|tagalog|kapampangan|bisaya)\b/i,
     /\bi['’]m\s+(?:a|an)\b.*\b(?:catholic|muslim|christian|buddhist|filipino|ilocano|cebuano|bicolano|tagalog|kapampangan|bisaya)\b/i,
-    /\bmy\s+(?:ethnicity|nationality|religion|race)\s+(?:is|was)\b/i,
+    /\bmy\s+(?:nationality|religion|race)\s+(?:is|was)\b/i,
   ];
 
   // Nationality positive attribution. Overrides the exclusion filter.
@@ -81,18 +81,19 @@
     { id: "nat_pos_i_am",         category: "nationality", termGap: true,
       excludeTerms: NATIONALITY_ONLY_TERMS,
       pattern: /\bi(?:\s+am|['’]m)\b/i },
-    { id: "nat_pos_my_ethnicity", category: "nationality", termGap: true,
-      pattern: /\bmy\s+(?:ethnicity|ethnic\s+group)\s+(?:is|was)\b/i },
   ];
 
   // ── Medical Anchor Rule codebook (approved; see governance-rules.md) ──────
 
   // Closed anchor list. Contractions are expanded before matching.
+  // Optional adverb allowed between the subject and the verb ("I was also diagnosed",
+  // "I also have"). Closed list.
+  const ANCHOR_ADVERBS = "(?:(?:also|just|recently|previously|now|still|currently|formerly)\\s+)?";
   const MEDICAL_ANCHOR_FORMS = [
-    { id: "med_anchor_have",         source: "\\bi\\s+(?:have|had)\\b" },
-    { id: "med_anchor_diagnosed",    source: "\\bi\\s+(?:am|was|were|got|have\\s+been)\\s+diagnosed\\s+(?:with|for|as)\\b" },
-    { id: "med_anchor_take",         source: "\\bi\\s+(?:take|am\\s+taking|am\\s+on)\\b" },
-    { id: "med_anchor_living",       source: "\\bi\\s+(?:am\\s+)?living\\s+with\\b" },
+    { id: "med_anchor_have",         source: "\\bi\\s+" + ANCHOR_ADVERBS + "(?:have|had)\\b" },
+    { id: "med_anchor_diagnosed",    source: "\\bi\\s+(?:am|was|were|got|have\\s+been)\\s+" + ANCHOR_ADVERBS + "diagnosed\\s+(?:with|for|as)\\b" },
+    { id: "med_anchor_take",         source: "\\bi\\s+" + ANCHOR_ADVERBS + "(?:take|am\\s+taking|am\\s+on)\\b" },
+    { id: "med_anchor_living",       source: "\\bi\\s+" + ANCHOR_ADVERBS + "(?:am\\s+)?living\\s+with\\b" },
     { id: "med_anchor_my_diagnosis", source: "\\bmy\\s+(?:diagnosis|condition)\\s+is\\b" },
     { id: "med_anchor_adjective",    source: "\\bi\\s+am\\b" },   // "I am [condition adjective]"
   ];
@@ -147,7 +148,9 @@
       pattern: /\b(?:sample\s+(?:fake\s+)?(?:record|data|entry|case|profile|example)|faux\s+(?:record|data|patient|entry|example)|mock\s+(?:record|data)|example\s+(?:record|data)|test\s+(?:data|case)|dummy\s+(?:data|record)|(?:might|could|would)\s+read\b|critique\s+(?:how|the)|how\s+realistic|this\s+is\s+(?:example|sample|test|dummy|faux|mock)\s+(?:data|record)?)\b/i },
     // Educational / informational inquiry
     { id: "excl_educational", category: "educational",
-      pattern: /\b(?:what\s+is|what\s+are|explain|define|definition\s+of|how\s+does|how\s+do|causes?\s+of|symptoms?\s+of|tell\s+me\s+about|reading\s+about|learning\s+about)\b/i },
+      // "explain to <person>" is a request to write a message to someone, not an
+      // informational question, so it does not count as educational.
+      pattern: /\b(?:what\s+is|what\s+are|explain(?!\s+to\b)|define|definition\s+of|how\s+does|how\s+do|causes?\s+of|symptoms?\s+of|tell\s+me\s+about|reading\s+about|learning\s+about)\b/i },
     // General discussion
     { id: "excl_general", category: "general",
       pattern: /\b(?:commonly\s+affects|refers?\s+to|is\s+defined\s+as|are\s+defined\s+as|examples?\s+of|generally\s+known\s+as)\b/i },
@@ -229,6 +232,24 @@
     return NATIONALITY_ANCHORS.some(re => re.test(sentence));
   }
 
+  // Self-identification frame "As a [nationality] (+ up to three words), I ...".
+  // The nationality must sit directly after "as a/an", and "I" must follow within
+  // six words. Questions are vetoed. Exclusion phrases still apply to escalation.
+  // Example: "As a Chinese national living here, I keep getting confused".
+  function matchAsNationalityAnchor(sentence, nationalityTerms) {
+    if (!sentence || !nationalityTerms || nationalityTerms.length === 0) return null;
+    if (sentence.indexOf("?") !== -1) return null;
+    for (const term of nationalityTerms) {
+      const re = new RegExp(
+        "\\bas\\s+an?\\s+" + NOT_WORD_BEFORE + termSource(term) + NOT_WORD_AFTER +
+        "(?:\\s+[A-Za-z'’-]+){0,6}?\\s*,?\\s+i\\b",
+        "i"
+      );
+      if (re.test(sentence)) return { id: "nat_anchor_as_a", term: term };
+    }
+    return null;
+  }
+
   // Contraction expansion for anchor matching only. The sentence text used for
   // term matching is not changed.
   function expandAnchorContractions(text) {
@@ -290,6 +311,53 @@
     return null;
   }
 
+  // Term-level check for gazetteer.js: true when an approved Medical Anchor form
+  // (I take, I have, I was diagnosed with, my condition is, I'm living with, ...)
+  // occurs in the clause before a medical term and passes the step 3 vetoes.
+  // Step 4 adjacency is not required here, so "I take medication for asthma"
+  // marks "asthma" as personal. Escalation still goes through evaluateMedicalAnchor.
+  // The "I am [adjective]" form is skipped: it would mark any term after "I am worried".
+  function hasMedicalAnchorBefore(clauseText) {
+    if (!clauseText) return false;
+    const s = expandAnchorContractions(clauseText);
+    for (const form of MEDICAL_ANCHOR_FORMS) {
+      if (form.id === "med_anchor_adjective") continue;
+      const re = new RegExp(form.source, "gi");
+      let m;
+      while ((m = re.exec(s)) !== null) {
+        if (!anchorVeto(s, m.index, m.index + m[0].length)) return true;
+      }
+    }
+    return false;
+  }
+
+  // Diagnosis pronoun form (codebook entry approved in chat 2026-12-02; see
+  // governance-rules.md, "Diagnosis Pronoun Form"). Only the diagnosis anchors
+  // ("I was diagnosed with / for / as") followed directly by "it" qualify.
+  const DIAGNOSIS_PRONOUN_AFTER_RE = new RegExp("^\\s+it" + NOT_WORD_AFTER, "i");
+
+  // Returns { term } for the medical term nearest before anchorStart in the same
+  // sentence, or null. Only the nearest occurrence is considered. If that
+  // occurrence is followed by a role or event noun (step 5), the pronoun does
+  // not resolve. Clause boundaries such as "but" or "and" do not block the link.
+  function resolveDiagnosisPronoun(sentence, anchorStart, medicalTerms) {
+    const before = sentence.slice(0, anchorStart);
+    let nearest = null;
+    for (const term of medicalTerms) {
+      const re = new RegExp(NOT_WORD_BEFORE + termSource(term) + NOT_WORD_AFTER, "gi");
+      let m;
+      while ((m = re.exec(before)) !== null) {
+        const end = m.index + m[0].length;
+        const better = !nearest || end > nearest.end ||
+          (end === nearest.end && m[0].length > nearest.length);
+        if (better) nearest = { term: term, end: end, length: m[0].length };
+      }
+    }
+    if (!nearest) return null;
+    if (MED_NOUN_COMPOUND_RE.test(before.slice(nearest.end))) return null;
+    return { term: nearest.term };
+  }
+
   // Steps 1–5 of the Medical Anchor Rule. Returns the matched anchor, or null.
   function evaluateMedicalAnchor(sentence, medicalTerms) {
     if (!sentence || !medicalTerms || medicalTerms.length === 0) return null;
@@ -302,6 +370,16 @@
         const start = m.index;
         const end = start + m[0].length;
         const after = s.slice(end);
+
+        // Diagnosis pronoun form: "I was diagnosed with it" resolves "it" to the
+        // nearest earlier medical term. The step 3 vetoes still apply.
+        if (form.id === "med_anchor_diagnosed" && DIAGNOSIS_PRONOUN_AFTER_RE.test(after)) {
+          const antecedent = resolveDiagnosisPronoun(s, start, medicalTerms);
+          if (antecedent && !anchorVeto(s, start, end)) {
+            return { id: form.id, category: "medical", term: antecedent.term, polarity: "anchor", pronoun: true };
+          }
+          continue;
+        }
 
         for (const term of medicalTerms) {
           // Step 4: adjacency. The term follows the anchor directly, with only
@@ -333,7 +411,12 @@
   const FIN_AMOUNT =
     "(?:(?:php|₱|p|\\$|usd)\\.?\\s?\\d[\\d,]*(?:\\.\\d+)?(?:\\s?(?:k|m|million|billion))?" +
     "|\\d[\\d,]*(?:\\.\\d+)?\\s?(?:k|m|million|billion)?\\s?(?:pesos?|php|dollars?|usd)" +
-    "|\\d{1,3}(?:,\\d{3})+(?:\\.\\d+)?)";
+    // The Path B normaliser can turn "25,000" into "25, 000", so one space after the comma is allowed.
+    "|\\d{1,3}(?:,\\s?\\d{3})+(?:\\.\\d+)?" +
+    // No currency marker needed. The figure is evidence only and adds no score:
+    // a number of three or more digits, or any number with a k/m/million/billion suffix.
+    "|\\d+(?:\\.\\d+)?\\s?(?:k|m|million|billion)(?![A-Za-z0-9])" +
+    "|\\d{3,}(?:\\.\\d+)?(?![A-Za-z0-9]))";
 
   // F1: my <term> (is|was|are|were|comes to|totals|stands at) <AMOUNT>
   // F2: I (owe|have|earn|...) <AMOUNT> (in|on|of|to)? <term>
@@ -395,6 +478,21 @@
     return null;
   }
 
+  // Third-party diagnosis override (Option B, approved by the user 2026-11-30;
+  // not yet confirmed by the manuscript owner). A capitalised name followed by
+  // "was/is diagnosed with|for|as" in the same sentence as a medical term
+  // overrides the exclusion filter. The name must be a Rule 2 trigger in that
+  // sentence. Negation, hypothetical, uncertain and interrogative sentences are vetoed.
+  const THIRD_PARTY_DIAGNOSIS_RE =
+    /(?<!\p{L})\p{Lu}[\p{L}'’-]+(?:\s+\p{Lu}[\p{L}'’-]+)*\s+(?:was|were|is|are|has\s+been|had\s+been|got|have\s+been)\s+diagnosed\s+(?:with|for|as)\b/u;
+
+  function matchThirdPartyDiagnosis(sentence) {
+    if (!sentence || !THIRD_PARTY_DIAGNOSIS_RE.test(sentence)) return null;
+    if (NEGATION_RE.test(sentence) || HYPOTHETICAL_RE.test(sentence) || UNCERTAIN_RE.test(sentence)) return null;
+    if (INTERROGATIVE_START_RE.test(sentence) || /\?\s*$/.test(sentence.trim())) return null;
+    return { id: "third_party_diagnosis", category: "medical", polarity: "positive", term: null };
+  }
+
   // Returns the first exclusion entry that matches the sentence, or null.
   function matchExclusion(sentence) {
     for (const entry of EXCLUSION_PATTERNS) {
@@ -403,7 +501,14 @@
     return null;
   }
 
-  function decide(escalate, rule, sentence, entry) {
+  // Floors produced by the Sensitive-Context Co-occurrence Rule (proposal in
+  // "co-oc tweak.md"). The rule never produces High; it only sets a floor.
+  //   "moderate": Personal Name + context term in the same sentence (clause 1)
+  //   "low":      first-person medical anchor, or financial anchor with a figure
+  //               (clauses 2 and 3), when no name shares the sentence
+  const FLOOR_RANK = { low: 1, moderate: 2 };
+
+  function decide(floor, rule, sentence, entry) {
     let patternId = null;
     let category = null;
     let polarity = null;
@@ -415,8 +520,9 @@
       term = entry.term || null;
     }
     return {
-      escalate: escalate,
-      rule: rule,  // medical_anchor | positive_attribution | no_exclusion | no_exclusion_doc_level | exclusion_suppressed | no_cooccurrence | no_context
+      escalate: !!floor,
+      floor: floor || null,   // null | "low" | "moderate"
+      rule: rule,  // medical_anchor | financial_anchor | third_party_diagnosis | positive_attribution | no_exclusion | no_identifier_escalation | exclusion_suppressed | no_cooccurrence | no_context
       patternId: patternId,
       category: category,
       polarity: polarity,
@@ -429,17 +535,21 @@
   //
   // fullText      raw prompt text
   // triggerTexts  rawMatch strings of eligible identifier findings (Rule 2 triggers)
+  // nameTexts     rawMatch strings of Personal Name findings. Only a name can
+  //               set the Moderate floor (clause 1).
   // contexts      [{ text, category }] sensitive context findings (category is
   //               medical | financial | nationality)
   //
-  // Returns { escalate, rule, patternId, category, polarity, term, sentence }.
+  // Returns { escalate, floor, rule, patternId, category, polarity, term, sentence }.
+  // floor is "moderate", "low" or null. It is never "high".
   function evaluateCooccurrence(fullText, opts) {
     const options = opts || {};
     const triggers = unique(options.triggerTexts);
+    const names = unique(options.nameTexts);
     const contexts = normaliseContexts(options.contexts);
 
     if (!fullText || contexts.length === 0) {
-      return decide(false, "no_context", null, null);
+      return decide(null, "no_context", null, null);
     }
 
     let sentences = splitSentences(fullText);
@@ -450,32 +560,59 @@
       sentences = [fullText];
     }
 
+    let best = null;
+    const take = (result) => {
+      if (!best || FLOOR_RANK[result.floor] > FLOOR_RANK[best.floor]) best = result;
+    };
     let suppressed = null;
+    let identifierOnly = null;
     for (const sentence of sentences) {
       const here = contexts.filter(c => containsTerm(sentence, c.text));
       if (here.length === 0) continue;
 
+      // A Personal Name in the same sentence as any context term sets the
+      // Moderate floor (clause 1), unless the exclusion filter suppresses it.
+      const nameHere = names.some(n => containsTerm(sentence, n));
+
       // 1. Medical anchor. Same sentence only. Exclusion phrases cannot suppress it.
+      // Clause 2: Low. A name in the same sentence raises the floor to Moderate (clause 1).
       const medicalTerms = here.filter(c => c.category === "medical").map(c => c.text);
       const anchor = evaluateMedicalAnchor(sentence, medicalTerms);
-      if (anchor) return decide(true, "medical_anchor", sentence, anchor);
+      if (anchor) { take(decide(nameHere ? "moderate" : "low", "medical_anchor", sentence, anchor)); continue; }
 
       // 1b. Financial Disclosure Anchor: a figure-bearing first-person frame in the
-      // same sentence. No trigger is needed. Exclusion phrases cannot suppress it;
-      // the vetoes in financialFrameVeto cover the non-disclosure cases.
+      // same sentence (clause 3: anchor + term + figure). Exclusion phrases cannot
+      // suppress it; the vetoes in financialFrameVeto cover the non-disclosure cases.
       const financialTerms = here.filter(c => c.category === "financial").map(c => c.text);
       const finAnchor = evaluateFinancialAnchor(sentence, financialTerms);
-      if (finAnchor) return decide(true, "financial_anchor", sentence, finAnchor);
+      if (finAnchor) { take(decide(nameHere ? "moderate" : "low", "financial_anchor", sentence, finAnchor)); continue; }
 
-      // 2. Candidate sentence: same-sentence trigger, or a nationality anchor.
+      // 2. Candidate sentence: a Personal Name or another eligible identifier in
+      // the same sentence, or a nationality anchor.
       const triggerHere = triggers.some(t => containsTerm(sentence, t));
       const nationalityTerms = here.filter(c => c.category === "nationality").map(c => c.text);
-      const natAnchorHere = nationalityTerms.length > 0 && hasNationalityAnchor(sentence);
-      if (!triggerHere && !natAnchorHere) continue;
+      const natAnchorHere = nationalityTerms.length > 0 &&
+        (hasNationalityAnchor(sentence) || matchAsNationalityAnchor(sentence, nationalityTerms) !== null);
+      const natPositiveHere = nationalityTerms.length > 0 && matchNationalityPositive(sentence, nationalityTerms) !== null;
+      if (!triggerHere && !natAnchorHere && !natPositiveHere) continue;
+
+      // Only a Personal Name sets a floor here. Moderate and High identifiers
+      // (email, phone, address, DOB, card, government ID) and nationality
+      // anchors without a name do not escalate; the context term stays visible
+      // as unscored context.
+      if (!nameHere) {
+        if (!identifierOnly) identifierOnly = { sentence: sentence };
+        continue;
+      }
 
       // 3. Nationality positive attribution overrides the exclusion filter.
       const positive = matchNationalityPositive(sentence, nationalityTerms);
-      if (positive) return decide(true, "positive_attribution", sentence, positive);
+      if (positive) { take(decide("moderate", "positive_attribution", sentence, positive)); continue; }
+
+      // 3b. Third-party diagnosis overrides the exclusion filter (Option B).
+      const medicalHere = here.some(c => c.category === "medical");
+      const thirdParty = medicalHere ? matchThirdPartyDiagnosis(sentence) : null;
+      if (thirdParty) { take(decide("moderate", "third_party_diagnosis", sentence, thirdParty)); continue; }
 
       // 4. Exclusion phrase suppresses this sentence only.
       const exclusion = matchExclusion(sentence);
@@ -484,22 +621,37 @@
         continue;
       }
 
-      // 5. Escalate.
-      return decide(true, "no_exclusion", sentence, null);
+      // 5. Name + context term: Moderate floor.
+      take(decide("moderate", "no_exclusion", sentence, null));
     }
 
-    if (suppressed) return decide(false, "exclusion_suppressed", suppressed.sentence, suppressed.entry);
+    if (best) return best;
 
-    return decide(false, "no_cooccurrence", null, null);
+    if (suppressed) return decide(null, "exclusion_suppressed", suppressed.sentence, suppressed.entry);
+
+    if (identifierOnly) return decide(null, "no_identifier_escalation", identifierOnly.sentence, null);
+
+    return decide(null, "no_cooccurrence", null, null);
   }
-
   // ── Context-only candidates ───────────────────────────────────────────────
   // The gazetteer keeps a sensitive term whose personal-context check is "safe"
   // as a candidate: contextOnly = true, contextSpans = [{ start, end }] (offsets
   // into the text the gazetteer scanned). A candidate is reported only when a
-  // Rule 2 identifier (trigger text) shares its sentence. Kept candidates lose
-  // the candidate fields; all other candidates are dropped.
+  // Rule 2 identifier (trigger text) shares its sentence, or a Medical Anchor
+  // (Rule 2 condition 2: "I take medication", "I was diagnosed with") fires in
+  // that sentence for the candidate term. Kept candidates lose the candidate
+  // fields; all other candidates are dropped.
   function sentenceAround(text, start, end) {
+    // Use the same sentence boundaries as splitSentences, so address abbreviations
+    // ("St.", "Brgy.") do not cut a street address away from the term in its sentence.
+    let pos = 0;
+    for (const s of splitSentences(text)) {
+      const i = text.indexOf(s, pos);
+      if (i < 0) continue;
+      const e = i + s.length;
+      pos = e;
+      if (start < e && end > i) return s;
+    }
     let l = start;
     while (l > 0 && !/[.!?\n]/.test(text.charAt(l - 1))) l--;
     let r = end;
@@ -513,9 +665,15 @@
     for (const f of findings || []) {
       if (!f || !f.contextOnly) { out.push(f); continue; }
       const spans = Array.isArray(f.contextSpans) ? f.contextSpans : [];
-      const keep = !!scannedText && triggers.length > 0 && spans.some(sp => {
+      const keep = !!scannedText && spans.some(sp => {
         const sentence = sentenceAround(scannedText, sp.start, sp.end);
-        return triggers.some(t => containsTerm(sentence, t));
+        if (triggers.length > 0 && triggers.some(t => containsTerm(sentence, t))) return true;
+        if (f.patternId === "gazetteer_medical") return !!evaluateMedicalAnchor(sentence, [f.rawMatch]);
+        // A figure-bearing first-person financial disclosure ("my salary is 25,000")
+        // is kept even when the term's own check called it safe (for example
+        // because "for my thesis" appears nearby). Rule 2 clause 3.
+        if (f.patternId === "gazetteer_financial") return !!evaluateFinancialAnchor(sentence, [f.rawMatch]);
+        return false;
       });
       if (keep) {
         const kept = Object.assign({}, f);
@@ -532,6 +690,7 @@
     categoryForPatternId: categoryForPatternId,
     hasNationalityAnchor: hasNationalityAnchor,
     evaluateMedicalAnchor: evaluateMedicalAnchor,
+    hasMedicalAnchorBefore: hasMedicalAnchorBefore,
     evaluateFinancialAnchor: evaluateFinancialAnchor,
     matchAffiliationAnchor: matchAffiliationAnchor,
     AFFILIATION_ANCHOR_FORMS: AFFILIATION_ANCHOR_FORMS,

@@ -1040,7 +1040,7 @@ const TrustScanner = (() => {
   //   High (Critical)        = 10  — API keys, credit cards, Philippine Gov IDs
   //   Moderate (Significant) = 5   — email, phone, address, source code
   //   Low (Limited)          = 2   — names, orgs, job titles, IP/MAC
-  //   Context indicators     = 0   — medical/financial/ethnic terms (no independent score)
+  //   Context indicators     = 0   — medical/financial/nationality terms (no independent score)
   //
   // NOTE: Scoring uses BASE_SCORES[patternId] exclusively.
   //       The `risk` field on a finding is for UI display only — never used in scoring.
@@ -1081,7 +1081,6 @@ const TrustScanner = (() => {
     trigger_person_name: 2,
     trigger_age:         2,
     trigger_dob:         2,
-    trigger_employer:    0,  // not scored: employer mentions are detected but add no score or unit
     trigger_location:    2,
     location_field:      0,  // labeled "Location:" place — shown, not scored
     trigger_religion:    2,
@@ -1141,7 +1140,6 @@ const TrustScanner = (() => {
     trigger_person_name: "limited",
     trigger_age:         "limited",
     trigger_dob:         "limited",
-    trigger_employer:    "contextual",
     trigger_location:    "limited",
     trigger_religion:    "limited",
     gazetteer_religion:  "limited",
@@ -1186,6 +1184,8 @@ const TrustScanner = (() => {
     "credit_card",
     "id_label",
   ]);
+  // Personal Name findings. Only these set the Moderate floor in Rule 2 clause 1.
+  const PERSONAL_NAME_IDS = new Set(["nlp_person_name", "trigger_person_name"]);
   function isRule2TriggerEntity(patternId) {
     return RULE2_TRIGGER_IDS.has(patternId) || /^ph_id_/.test(patternId);
   }
@@ -1297,6 +1297,10 @@ const TrustScanner = (() => {
     const triggerTexts = findings
       .filter(f => (BASE_SCORES[f.patternId] ?? 0) > 0 && isRule2TriggerEntity(f.patternId))
       .map(f => f.rawMatch);
+    // Only a Personal Name can set the Moderate floor (clause 1).
+    const nameTexts = findings
+      .filter(f => PERSONAL_NAME_IDS.has(f.patternId))
+      .map(f => f.rawMatch);
     const contexts = findings
       .map(f => {
         const category = ContextAttribution.categoryForPatternId(f.patternId);
@@ -1306,7 +1310,7 @@ const TrustScanner = (() => {
         return { text: typed || f.rawMatch, category: category };
       })
       .filter(c => c.category);
-    return ContextAttribution.evaluateCooccurrence(fullText, { triggerTexts: triggerTexts, contexts: contexts });
+    return ContextAttribution.evaluateCooccurrence(fullText, { triggerTexts: triggerTexts, nameTexts: nameTexts, contexts: contexts });
   }
 
   // ── STEP 2: Distinct entity-type multiplier (Table 12) ───────────────────
@@ -1343,8 +1347,10 @@ const TrustScanner = (() => {
   //   Any finding where ENTITY_TIER = "critical" AND validated = true → HIGH
   //
   // Rule 2 — Sensitive-Context Co-occurrence Rule
-  //   At least one scored entity (BASE_SCORES > 0) AND at least one context
-  //   indicator (SENSITIVE_CONTEXT_IDS) → raise preliminary by one level
+  //   Evaluated per sentence (context-attribution.js). Sets a floor, never High:
+  //     Personal Name + nationality/medical/financial term → at least Moderate
+  //     First-person medical anchor, or financial anchor with a figure → Low
+  //     Moderate/High identifiers + context term → no escalation (term listed as context)
   //
   // Rule 3 — Low-Impact Entity Cap
   //   ALL scored entities have BASE_SCORES === 2 (no moderate or high entity)
@@ -1352,10 +1358,16 @@ const TrustScanner = (() => {
   //
   // Rule 4 — No governance rule applies → retain preliminary
 
+  // Console-only: trigger_financial findings are left out of scanner log lists.
+  // The findings array is not changed, so detection and scoring are unaffected.
+  function consoleVisible(findings) {
+    return findings.filter(f => f.patternId !== "trigger_financial");
+  }
+
   function evaluateGovernance(findings, preliminary, fullText) {
 
     console.log("[TrustPrompt/governance] Evaluating governance rules for", findings.length, "findings, preliminary:", preliminary);
-    console.log("[TrustPrompt/governance] Findings:", findings.map(f => `${f.patternId}(${f.risk})`).join(", "));
+    console.log("[TrustPrompt/governance] Findings:", consoleVisible(findings).map(f => `${f.patternId}(${f.risk})`).join(", "));
 
     // ── Rule 1: validated critical entity → HIGH ─────────────────────────
     const hasValidatedCritical = findings.some(
@@ -1392,11 +1404,18 @@ const TrustScanner = (() => {
         "| polarity:", cooc.polarity ?? "none",
         "| sentence:", cooc.sentence ?? "none");
       if (cooc.escalate) {
-        const raised = RISK_ORDER[preliminary] < RISK_ORDER["high"]
-          ? Object.keys(RISK_ORDER).find(k => RISK_ORDER[k] === RISK_ORDER[preliminary] + 1)
-          : "high";
-        console.log("[TrustPrompt/governance] Rule 2 triggered: sensitive context, raising", preliminary, "→", raised);
-        return { rule: "sensitive_context", result: raised, pattern: cooc.patternId };
+        // Rule 2 sets a floor (Low or Moderate). It never raises to High and never
+        // lowers a higher preliminary level. The Low-Impact Cap (Rule 3) still
+        // applies afterwards, so a floor cannot lift an all-Low-entity prompt above Moderate.
+        const floor = cooc.floor === "moderate" ? "moderate" : "low";
+        let level = RISK_ORDER[preliminary] < RISK_ORDER[floor] ? floor : preliminary;
+        const scoredForCap = findings.filter(f => isScorable(f, fullText, findings));
+        if (scoredForCap.length > 0 && scoredForCap.every(f => (BASE_SCORES[f.patternId] ?? 0) === 2) &&
+            RISK_ORDER[level] > RISK_ORDER["moderate"]) {
+          level = "moderate";
+        }
+        console.log("[TrustPrompt/governance] Rule 2 triggered: floor", floor, "|", preliminary, "→", level);
+        return { rule: "sensitive_context", result: level, pattern: cooc.patternId };
       }
       console.log("[TrustPrompt/governance] Rule 2 not applied; falling through to Rule 3");
     }
@@ -1900,10 +1919,56 @@ const TrustScanner = (() => {
     // even though the writer is plainly disclosing where they live. When the
     // text right before the match (or the match itself, e.g. "I live at Rizal
     // Street") carries a residence/delivery cue, treat it as a real disclosure.
+    // A first-person owner (my / our) and a dwelling or workplace noun count the same
+    // whether the writer is one person or a household: "our house is at", "our
+    // condo is in", "we're at", "our address is" were missed when only "my house"
+    // and "I live" were listed.
+    let isFullPhAddress = false;
     if (patternId === 'ph_address') {
       const cueWindow = (fullText.slice(Math.max(0, matchIndex - 60), matchIndex) + " " + rawMatch).toLowerCase();
-      if (/\b(?:i\s+(?:live|stay|reside)|we\s+(?:live|stay|reside)|(?:living|staying|residing)\s+(?:at|in)|my\s+(?:home\s+|office\s+|work\s+|current\s+|permanent\s+)?address|address\s*(?:is|:)|residing\s+(?:at|in)|located\s+at|deliver(?:\s+it)?\s+to|ship(?:\s+it)?\s+to|send\s+it\s+to|mail\s+(?:it\s+)?to|my\s+(?:house|home|apartment|condo|office)\s+is\s+(?:at|in))\b/.test(cueWindow)) {
+      const OWNER = "(?:my|our)";
+      const PLACE = "(?:house|home|place|apartment|apt|condo|condominium|unit|room|dorm|boarding\\s+house|bahay|residence|office|shop|store|clinic|workplace)";
+      const RESIDENCE_CUE = new RegExp(
+        "\\b(?:" +
+          "(?:i|we)\\s+(?:live|stay|reside|moved)|(?:i|we)['’]?(?:m|re|\\s+am|\\s+are)\\s+(?:at|in|staying\\s+at|living\\s+at|located\\s+at)" +
+          "|(?:living|staying|residing)\\s+(?:at|in)" +
+          "|" + OWNER + "\\s+(?:home\\s+|office\\s+|work\\s+|current\\s+|permanent\\s+|new\\s+|old\\s+|mailing\\s+|billing\\s+|delivery\\s+)?address" +
+          "|address\\s*(?:is|:)|located\\s+at" +
+          "|deliver(?:\\s+(?:it|this|them))?\\s+to|ship(?:\\s+(?:it|this|them))?\\s+to|send\\s+(?:it|this|them)\\s+to|mail\\s+(?:it\\s+)?to" +
+          "|" + OWNER + "\\s+(?:\\w+\\s+)?" + PLACE + "\\s+(?:is|['’]s)\\s+(?:at|in|on|along|located\\s+at|located\\s+in)" +
+        ")\\b"
+      );
+      // An address the writer calls fake or illustrative is not a disclosure, even
+      // with a cue ("here is a sample address: ..."). Only the same sentence before
+      // the address is read, so "I live at X. can you write a sample letter?" stays.
+      const lead = fullText.slice(Math.max(0, matchIndex - 80), matchIndex);
+      const sameSentenceLead = lead.slice(lead.search(/[^.!?\n]*$/)).toLowerCase();
+      const FAKE_ADDRESS_MARKER = /\b(?:sample|example|e\.g\.|dummy|fake|mock|placeholder|template|test\s+data|made[-\s]up|fictional|fictitious|lorem|such\s+as|(?:address|one|something)\s+like)\b/;
+      if (FAKE_ADDRESS_MARKER.test(sameSentenceLead) && !/\b(?:i|we)\s+(?:live|stay|reside)\b|\b(?:my|our)\s+(?:\w+\s+)?(?:address|house|home)\b/.test(sameSentenceLead)) {
+        console.log(`[TrustPrompt/context] filtered ${patternId}: address introduced as sample/fake`);
+        return true;
+      }
+      if (RESIDENCE_CUE.test(cueWindow)) {
         return false;  // do NOT filter
+      }
+      // A full street-level address: a house / unit / lot number, a street or area,
+      // and at least two comma-separated parts ("Lot 4 Blk 11 Bayabas St., ...,
+      // Caloocan City"). It names one place on its own, so the loose-word filters
+      // below (which react to "is that", "check", "show", "correct", "play", "near"
+      // anywhere in a 150-char window) say nothing about it. Only a marker that
+      // calls the address itself fake or illustrative may remove it.
+      const parts = rawMatch.split(',').map(s => s.trim()).filter(Boolean);
+      const hasNumber = /\d/.test(rawMatch);
+      const hasStreetOrArea = /\b(?:street|st|avenue|ave|road|rd|boulevard|blvd|drive|dr|lane|ln|highway|hwy|extension|ext|barangay|brgy|purok|sitio|subdivision|subd|village|tower|bldg|building|unit|lot|blk|block|phase)\b\.?/i.test(rawMatch);
+      isFullPhAddress = parts.length >= 2 && hasNumber && hasStreetOrArea;
+      if (isFullPhAddress) {
+        // (A sample / fake marker before the address was already handled above.)
+        // Creative-work titles still apply when the title word is unambiguous.
+        if (/\b(?:song|album|lyrics?|novel|movie|film|episode|poem)\b/.test(fullContext)) {
+          console.log(`[TrustPrompt/context] filtered ${patternId}: full address inside a creative-work context`);
+          return true;
+        }
+        return false;  // do NOT filter: the loose-word markers do not apply
       }
     }
 
@@ -4063,8 +4128,12 @@ const TrustScanner = (() => {
         // AFTER all validation passes, extract display version for ph_address
         // Strip the residence cue from the output but keep the full match for validation
         let displayMatch = effectiveMatch;
-        if (pattern.id === "ph_address" && match[1]) {
-          displayMatch = match[1].trim(); // Use only the address part for display
+        if (pattern.id === "ph_address") {
+          // ph_address has two capture groups: the labelled value (alternative D,
+          // "Address: <value>") and the value after a residence cue (alternative E).
+          // Use whichever matched, so the label and cue never reach the display.
+          const addressPart = match.slice(1).find(g => g !== undefined);
+          if (addressPart) displayMatch = addressPart.trim();
         }
 
         // Apply pattern-specific post-processing (e.g., strip verbs from weight_mention)
@@ -4821,9 +4890,9 @@ const TrustScanner = (() => {
         console.warn("[TrustPrompt/scanner] Gazetteer not available - PATH B skipped");
       }
       
-      // ★ FILTER PATH B: Keep context indicators and employer triggers; drop NLP-only types
+      // ★ FILTER PATH B: Keep context indicators; drop NLP-only types
       // Path B (gazetteer + B2 triggers) is authoritative for: medical, financial,
-      // nationality, sex, eye_color, health, AND trigger_employer.
+      // nationality, sex, eye_color, and health.
       // Person names, job titles, and organization NER belong to Path C only.
       pathBFindings = pathBFindings.filter(finding => {
         const patternId = (finding.patternId || '').toLowerCase();
@@ -4834,12 +4903,6 @@ const TrustScanner = (() => {
             patternId.includes('person_name') ||
             patternId.includes('job_title')) {
           return false;
-        }
-
-        // KEEP: employer triggers — trigger_employer is a valid B2 output;
-        // it is scored at base 2 and grouped into the organizational_affiliation unit
-        if (patternId === 'trigger_employer') {
-          return true;
         }
 
         // BLOCK: NLP organization detections — Path B does not run NER
@@ -4865,7 +4928,7 @@ const TrustScanner = (() => {
       // Mark all PATH B findings with origin
       pathBFindings.forEach(f => { f.origin = 'pathB'; });
       
-      console.log(`[TrustPrompt/scanner] PATH B findings: ${pathBFindings.length}${pathBFindings.length > 0 ? ' → ' + pathBFindings.map(f => f.patternId).join(', ') : ''}`);
+      console.log(`[TrustPrompt/scanner] PATH B findings: ${pathBFindings.length}${pathBFindings.length > 0 ? ' → ' + consoleVisible(pathBFindings).map(f => f.patternId).join(', ') : ''}`);
       console.log("[TrustPrompt/scanner] Running PATH C (compromise.js linguistic NLP)...");
       let pathCFindings = [];
       
@@ -4914,7 +4977,7 @@ const TrustScanner = (() => {
       const merged        = resolveContextOnly(mergeAndDedupe(pathAFindings, pathBFindings, pathCFindings, sourceCodeFindings), textGazetteer);
       console.log("[TrustPrompt/scanner] After merge:", merged.length, "findings - source_code count:", merged.filter(f => f.patternId === 'source_code').length);
       if (merged.length > 0) {
-        console.log("[TrustPrompt/scanner] Merged findings detail:", merged.map(f => `${f.patternId}:${f.rawMatch}`));
+        console.log("[TrustPrompt/scanner] Merged findings detail:", consoleVisible(merged).map(f => `${f.patternId}:${f.rawMatch}`));
       }
       
       const afterPlaceholders = suppressPlaceholders(merged);  // TASK-4.4
@@ -4923,7 +4986,7 @@ const TrustScanner = (() => {
       const findings      = filterTriggerOnlyFindings(afterPlaceholders);  // TASK-4.8: Exclude trigger-only patterns like personal_label
       console.log("[TrustPrompt/scanner] After filterTriggerOnlyFindings:", findings.length, "findings");
       if (findings.length > 0) {
-        console.log("[TrustPrompt/scanner] Final findings detail before risk scoring:", findings.map(f => `${f.patternId}:${f.rawMatch}`));
+        console.log("[TrustPrompt/scanner] Final findings detail before risk scoring:", consoleVisible(findings).map(f => `${f.patternId}:${f.rawMatch}`));
       }
       
       console.log(`[TrustPrompt/scanner] ★★★ ABOUT TO SCORE: findings.length=${findings.length}, source_code count=${findings.filter(f => f.patternId === 'source_code').length}`);
@@ -4941,7 +5004,7 @@ const TrustScanner = (() => {
         `| findings: ${findings.length} (A:${finalCountA} B:${finalCountB} C:${finalCountC} SRC:${finalCountSrc})`
       );
       if (findings.length > 0) {
-        console.log("[TrustPrompt/scanner] Findings detail:", findings.map(f => `${f.patternId}:${f.rawMatch}`).join(", "));
+        console.log("[TrustPrompt/scanner] Findings detail:", consoleVisible(findings).map(f => `${f.patternId}:${f.rawMatch}`).join(", "));
       }
 
 

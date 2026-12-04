@@ -174,9 +174,16 @@ const TrustValidator = (() => {
 
   /**
    * MAC address — colon or hyphen separated.
+   * Supports both formats: XX:XX:XX:XX:XX:XX and XX-XX-XX-XX-XX-XX
    */
   function isMACAddress(raw) {
-    return validator.isMACAddress(clean(raw));
+    const cleaned = clean(raw);
+    // Try validator.js first (handles colon-separated by default)
+    if (validator.isMACAddress(cleaned)) {
+      return true;
+    }
+    // Fallback: manual check for both colon and hyphen formats
+    return /^([0-9A-Fa-f]{2}[:\-]){5}[0-9A-Fa-f]{2}$/.test(cleaned);
   }
 
   /**

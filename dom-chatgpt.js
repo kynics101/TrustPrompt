@@ -699,8 +699,8 @@ const TP_CHATGPT = (() => {
       // Store original click handler if it exists
       const originalOnClick = btn.onclick;
       
-      // Replace with our gated version
-      btn.onclick = function(e) {
+      // Replace with our gated version using addEventListener (CSP-compliant)
+      const sendButtonClickHandler = function(e) {
         console.log("[TP/chatgpt] Send button clicked — allowSubmit:", allowSubmit, "scanState:", scanState);
         
         if (!allowSubmit || scanState === STATE.SCANNING) {
@@ -730,6 +730,10 @@ const TP_CHATGPT = (() => {
           return originalOnClick.call(this, e);
         }
       };
+      
+      // Remove old onclick and use addEventListener instead (CSP-compliant)
+      btn.onclick = null;
+      btn.addEventListener("click", sendButtonClickHandler, true);
       
       console.log("[TP/chatgpt] Send button hijacked successfully");
     }, 100);

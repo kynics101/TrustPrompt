@@ -42,10 +42,10 @@ Only supported, validated findings that pass the reliability filter may contribu
 
 ### Non-scoring context indicators
 
-Ethnic-origin/nationality, medical, and financial context terms are detected through gazetteer lookup and receive **no independent base score**. They do not increase the base-score total or distinct scoring-unit count. Their only scoring-framework role is to provide context to the Sensitive-Context Co-occurrence governance rule.
+Nationality, medical, and financial context terms are detected through gazetteer lookup and receive **no independent base score**. They do not increase the base-score total or distinct scoring-unit count. Their only scoring-framework role is to provide context to the Sensitive-Context Co-occurrence governance rule.
 
 Examples include:
-- Ethnic origin/nationality: Ilocano, Cebuano, Bicolano.
+- Nationality: Filipino, American, Japanese.
 - Financial: salary, loan, payment, debt.
 - Medical: diagnosis, treatment, medication.
 

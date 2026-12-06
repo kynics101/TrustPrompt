@@ -192,6 +192,13 @@ function shannonEntropy(str) {
 function isLikelyApiKey(rawMatch, fullText = "") {
   if (!rawMatch || typeof rawMatch !== "string") return false;
   
+  // ✓ WHITELIST: Philippine government IDs should NOT be treated as API keys
+  // These patterns are EXPLICITLY government IDs and should bypass the API key check
+  const isPhilippineID = /^\d{4}-\d{7}-\d$|^\d{4}-\d{4}-\d{4}-\d{4}$|^\d{2}-\d{7}-\d$|^\d{7}$|^\d{10}$/.test(rawMatch);
+  if (isPhilippineID) {
+    return false;  // This is a Philippine ID, not an API key
+  }
+  
   // Check for explicit API key prefixes (strongest signal)
   const apiKeyPrefixes = [
     /^sk[-_]/, /^pk[-_]/, /^rk[-_]/, /^ghp_/, /^gho_/, /^ghu_/, 
@@ -216,11 +223,8 @@ function isLikelyApiKey(rawMatch, fullText = "") {
   const hasSymbols = /[_\-\.+\/=]/.test(rawMatch);
   
   if (hasLetters || hasSymbols) {
-    // Could still be API key, but need to check if it looks like an ID
-    const isPhIdLike = /^\d{4}-\d{7}-\d$|^\d{4}-\d{4}-\d{4}-\d{4}$|^\d{2}-\d{7}-\d$|^\d{7}$/.test(rawMatch);
-    if (!isPhIdLike) {
-      return true; // More likely an API key if it doesn't match Philippine ID patterns
-    }
+    // If it doesn't match Philippine ID patterns and has letters/symbols, likely API key
+    return true; // More likely an API key if it has unusual characters
   }
   
   // Default: if ambiguous, be conservative and check entropy
@@ -540,9 +544,15 @@ function structuralValidatePHID_Passport(raw) {
     return false;
   }
 
-  // Extract all letters and digits from the raw input
-  const letters = raw.replace(/[^A-Za-z]/g, "").toUpperCase();
-  const digits = raw.replace(/[^0-9]/g, "");
+  // Extract the passport value from labels like "Passport No.: P8815302A"
+  let value = extractPHIDValue(raw);
+  if (!value) {
+    return false;
+  }
+
+  // Extract all letters and digits from the cleaned value
+  const letters = value.replace(/[^A-Za-z]/g, "").toUpperCase();
+  const digits = value.replace(/[^0-9]/g, "");
 
   // Validate Format 1: 1 letter + 7 digits + 1 letter (e.g., P1261878A)
   // Format: [A-Z]\d{7}[A-Z]
@@ -1028,6 +1038,25 @@ const ciLiteral = (w) => w.replace(/[A-Za-z]/g, c => `[${c.toLowerCase()}${c.toU
 const _areaMarkerCI = PH_AREA_MARKERS.map(ciLiteral).join("|");
 const _areaStopCI = PH_AREA_FOLLOW_STOPWORDS.map(ciLiteral).join("|");
 
+// Stopwords that also begin real place names ("Brgy. Bagong Silang", "Brgy. New Era",
+// "Brgy. Old Balara", "Barangay General Luna"). In prose they are lowercase
+// ("barangay new policy"); as a name they are Capitalized AND followed by a second
+// Capitalized word. That exact shape is accepted, so the stopword list keeps
+// rejecting prose without rejecting these barangays.
+const PH_AREA_NAME_LEADERS = ["New", "Old", "Main", "Upper", "Lower", "First", "Second", "Third", "General", "Bagong"];
+const _areaLeaderCap = "(?:" + PH_AREA_NAME_LEADERS.join("|") + ")";
+// Regex source. Use right after an area marker; passes unless the next word is a stopword.
+// Case-sensitive on purpose: the lookahead needs real capitals.
+// The second word must itself be neither a stopword nor a street type, so "Main Street",
+// "Main Office" and "New Policy" still read as prose / a street, not as a barangay name.
+const _areaSecondOk = "(?!(?:" + _areaStopCI + "|" + PH_STREET_TYPES.map(ciLiteral).join("|") + ")\\b)[A-Z]";
+const _areaStopGuard = "(?:(?=" + _areaLeaderCap + "\\b[ \\t]+" + _areaSecondOk + ")|(?!(?:" + _areaStopCI + ")\\b))";
+/** True when the word after an area marker is a Capitalized name leader followed by a Capitalized word. */
+function isAreaNameLeaderPhrase(word, nextWord) {
+  return !!word && !!nextWord && PH_AREA_NAME_LEADERS.includes(word) &&
+    new RegExp("^" + _areaSecondOk).test(nextWord + " ");
+}
+
 /**
  * Structural validator for a street-level PH address candidate.
  * Receives the raw matched span (the regex already required an anchor; this is
@@ -1081,7 +1110,7 @@ function structuralValidatePHStreetAddress(raw) {
   //    The check is case-sensitive; the marker and the stopword list are matched
   //    case-insensitively through ciLiteral(), so "Captain" and "captain" are both
   //    rejected as a name.
-  if (new RegExp(`\\b(?:${_areaMarkerCI})\\.?\\s+(?!(?:${_areaStopCI})\\b)[A-Z0-9][\\w-]*`).test(s)) {
+  if (new RegExp(`\\b(?:${_areaMarkerCI})\\.?\\s+${_areaStopGuard}[A-Z0-9][\\w-]*`).test(s)) {
     return true;
   }
   // 4. Labeled field with content
@@ -1110,7 +1139,7 @@ const TRUSTPROMPT_PATTERNS = [
     id: "credit_card",
     label: "Credit / Debit Card Number",
     reason: "Card numbers give direct access to your financial accounts. Sharing one with an AI model means it is transmitted to and stored by a third-party server.",
-    regex: /\b(?:\d{4}[\s-]?){3}\d{4}\b|\b\d{15}\b/g,
+    regex: /\b(?:\d{4}[\s-]?){3}\d{4}\b|\b\d{4}[\s-]?\d{6}[\s-]?\d{5}\b|\b\d{15}\b/g,
     risk: "high",
     validate: "isCreditCard",
     // Replace the entire card number with a placeholder. (The earlier
@@ -1157,9 +1186,9 @@ const TRUSTPROMPT_PATTERNS = [
     id: "api_key",
     label: "API Key / Secret Token",
     reason: "API keys and secret tokens authenticate your identity with a service — they are the equivalent of a password for software systems. Exposing one allows anyone who sees it to make requests on your behalf, potentially incurring charges, accessing private data, or compromising connected systems. This includes vendor-specific formats: OpenAI (sk-..., sk-proj-...), Anthropic (sk-ant-...), GitHub (ghp_..., gho_..., github_pat_...), Slack (xoxb-...), AWS (AKIA..., ASIA...), Google (AIza..., ya29...), Stripe (sk_live_..., sk_test_...), Twilio, SendGrid, Hugging Face, Azure, and private keys. Keys included in prompts may be logged by the AI provider.",
-    // Labelled-key branch: expanded keyword list + special char support + URL patterns
-    // Vendor-prefix branch: structurally distinctive prefixes without requiring a label
-    regex: /(?:(?:api[_\-\s]?key|access[_\-\s]?key|client[_\-\s]?secret|auth[_\-\s]?token|bearer|password|passwd|secret[_\-]?access[_\-]?key|secret|connection)(?:\s*[:=]\s*|[\s]+)["']?([A-Za-z0-9\-_\.+\/=:@!]{15,})["']?|(?:postgres|mongodb)[+a-z]*:\/\/\S+|[a-z]+:\/\/[^:]+:[^@ \n\r\t]+@\S+|sk-(?:proj-)?[A-Za-z0-9_\-]{20,}|sk-ant-[A-Za-z0-9_\-]{20,}|sk_live_[A-Za-z0-9]{20,}|sk_test_[A-Za-z0-9]{20,}|pk_[A-Za-z0-9]{20,}|rk_live_[A-Za-z0-9]{20,}|rk_test_[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{30,}|gho_[A-Za-z0-9]{30,}|ghu_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,}|xoxb-\d+[-A-Za-z0-9\-]+|xoxp-\d+[-A-Za-z0-9\-]+|xoxz-\d+[-A-Za-z0-9\-]+|AKIA[A-Z0-9]{16}|ASIA[A-Z0-9]{16}|AIza[A-Za-z0-9\-_]{35}|ya29\.[A-Za-z0-9\-_]{30,}|(?:AC|SK)[A-Za-z0-9a-f]{32}|SG\.[A-Za-z0-9_\-]{20,}\.[A-Za-z0-9_\-]{30,}|hf_[A-Za-z0-9]{30,}|npm_[A-Za-z0-9]{20,}|AccountKey=[A-Za-z0-9+\/=]{80,}|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|eyJ[A-Za-z0-9_\-]{10,}\.eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{20,})/g,
+    // Priority 1: Vendor-prefix patterns (structural matching, most reliable)
+    // Priority 2: Labelled-key patterns (keyword + value matching)
+    regex: /sk-(?:proj-)?[A-Za-z0-9_\-]{20,}|sk-ant-[A-Za-z0-9_\-]{20,}|sk_live_[A-Za-z0-9]{20,}|sk_test_[A-Za-z0-9]{20,}|pk_[A-Za-z0-9]{20,}|rk_live_[A-Za-z0-9]{20,}|rk_test_[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{30,}|gho_[A-Za-z0-9]{30,}|ghu_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,}|xoxb-\d+[-A-Za-z0-9\-]+|xoxp-\d+[-A-Za-z0-9\-]+|xoxz-\d+[-A-Za-z0-9\-]+|AKIA[A-Z0-9]{16}|ASIA[A-Z0-9]{16}|AIza[A-Za-z0-9\-_]{35}|ya29\.[A-Za-z0-9\-_]{30,}|(?:AC|SK)[A-Za-z0-9a-f]{32}|SG\.[A-Za-z0-9_\-]{20,}\.[A-Za-z0-9_\-]{30,}|hf_[A-Za-z0-9]{30,}|npm_[A-Za-z0-9]{20,}|AccountKey=[A-Za-z0-9+\/=]{80,}|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|(?:api[_\-\s]?key|access[_\-\s]?key|client[_\-\s]?secret|auth[_\-]?token|password|passwd|secret[_\-]?access[_\-]?key|secret|connection)(?:\s*[:=]\s*|[\s]+)["']?([A-Za-z0-9\-_\.+\/=:@!]{15,})["']?|(?:postgres|mongodb)[+a-z]*:\/\/\S+|[a-z]+:\/\/[^:]+:[^@ \n\r\t]+@\S+/g,
     risk: "high",
     validate: null,  // no single validator covers all key formats; entropy + structural checks used instead
     minEntropy: 3.5, // TASK-4.5: reject low-entropy dummy values
@@ -1235,7 +1264,7 @@ const TRUSTPROMPT_PATTERNS = [
     id: "ph_mobile",
     label: "Philippine Mobile Number",
     reason: "Philippine mobile numbers (09XX or +639XX format) are directly tied to a person's identity through SIM registration (RA 11934). Exposing a mobile number enables unsolicited contact, SIM-swap fraud, and social engineering attacks.",
-    regex: /(\+639|09)[\s\-]?\d[\s\-]?\d[\s\-]?\d[\s\-]?\d[\s\-]?\d[\s\-]?\d[\s\-]?\d[\s\-]?\d[\s\-]?\d/gi,
+    regex: /\+63(?:[\s\-]?\d){10}|09\d{9}|09[\s\-]\d(?:[\s\-]?\d){9}/gi,
     risk: "moderate",
     validate: "isMobilePhone_PH",
     contextFilter: function(rawMatch, fullText, matchIndex) {
@@ -1367,7 +1396,7 @@ const TRUSTPROMPT_PATTERNS = [
     id: "mac_address",
     label: "MAC Address",
     reason: "A MAC address is a hardware identifier burned into your network interface. It can be used to uniquely fingerprint and track a specific device across networks. MAC addresses are treated as device identifiers and their exposure can assist in device-level tracking or impersonation.",
-    regex: /\b([0-9A-Fa-f]{2}[:\-]){5}[0-9A-Fa-f]{2}\b/g,
+    regex: /(?<![0-9A-Fa-f])(?:[0-9A-Fa-f]{2}[:\-]){5}[0-9A-Fa-f]{2}(?![0-9A-Fa-f])/g,
     // Low-impact (Limited) — base score 2. Display risk aligned to Low.
     risk: "low",
     validate: "isMACAddress",
@@ -1384,7 +1413,15 @@ const TRUSTPROMPT_PATTERNS = [
     id: "source_code",
     label: "Source Code Block",
     reason: "Code blocks may contain hardcoded credentials, internal logic, proprietary algorithms, or configuration details that should not be shared externally. Even seemingly harmless code can reveal system architecture or security assumptions.",
-    regex: /```[\s\S]*?```|`[^`\n]{10,}`|(?:^|\n)\s*(?:const|let|var)\s+\w+\s*=\s*["'][^"']*["'];?/gm,
+    // Matches:
+    // 1. Markdown code blocks: ```code```
+    // 2. Inline backtick code (10+ chars): `long code snippet`
+    // 3. Variable assignments (all types): const x = "value"; const x = []; const x = {}; const x = 123;
+    // 4. Function declarations: function name() { ... }
+    // 5. Arrow functions: const x = () => { ... }
+    // 6. Import/require statements: import x from 'y'; require('x');
+    // 7. Control flow statements: if, for, while, etc.
+    regex: /```[\s\S]*?```|`[^`\n]{10,}`|(?:^|\n)\s*(?:const|let|var)\s+\w+\s*=\s*(?:["'][^"']*["']|\{[^}]*\}|\[[^\]]*\]|-?\d+\.?\d*|true|false|null|undefined|function|\(.*?\)\s*=>)|(?:^|\n)\s*function\s+\w+\s*\(/gm,
     risk: "low",
     validate: null,
     sanitize: (_m) => "[CODE BLOCK REMOVED]"
@@ -1394,7 +1431,7 @@ const TRUSTPROMPT_PATTERNS = [
     id: "id_label",
     label: "Government-Issued ID Field",
     reason: "Government-issued identifiers classified are classified as Sensitive Personal Information under RA 10173. Sharing these — even just the field label with a value — with an AI assistant transmits them to a third-party server where they may be logged or retained. These identifiers can be used for identity theft, benefit fraud, or account takeover.",
-    regex: /\b(?:sss|philhealth|passport(?:\s?no(?:\.|\b))?|license\s?no|plate\s?no|student\s?id|employee\s?id|id\s?number|mother.?s?\s?maiden(?:\s?name)?|umid|postal\s?id|national\s?id|philsys)\s*:[ \t]*.+/gi,
+    regex: /\b(?:sss|philhealth|license\s?no|plate\s?no|student\s?id|employee\s?id|id\s?number|mother.?s?\s?maiden(?:\s?name)?|umid|postal\s?id|national\s?id|philsys)\s*:[ \t]*[^\s.,:;!?\n]+(?:\s+[^\s.,:;!?\n]+)*/gi,
     risk: "high",
     validate: null,
     sanitize: (m) => {
@@ -1484,73 +1521,118 @@ const TRUSTPROMPT_PATTERNS = [
     // "...Cainta and the rent is overdue" stops before "and"), so prose does not
     // leak in. Defined once and appended to the street/number alternatives.
     regex: (() => {
-      const STREET = "(?:Street|St|Avenue|Ave|Road|Rd|Boulevard|Blvd|Drive|Dr|Lane|Ln|Highway|Hwy|Extension|Ext)";
-      const AREA = "(?:Barangay|Brgy|Subdivision|Subd|Purok|Sitio)";
-      // Common words that follow an area marker in prose ("barangay captain",
-      // "barangay in Batanes", "barangay hall") — these are NOT place names, so
-      // alternative B rejects them via a negative lookahead. Mirrors
-      // PH_AREA_FOLLOW_STOPWORDS used by the structural validator.
-      const AREA_STOP = "(?!(?:" + _areaStopAlt + ")\\b)";
-      // One trailing component: ", [area marker ]Title-Case token(s)".
-      // The negative lookahead blocks common connectors that may follow a comma
-      // ("..., and the rent...") — needed because the /i flag makes [A-Z] match
-      // any case, so without it a lowercase "and" could be consumed.
-      const NOT_CONNECTOR = "(?!(?:and|or|but|the|a|an|with|for|then|so|which|who|that|is|are|was|were|near|beside|behind|across|along|at|in|on|by|to|from|please|can|could|i|we|you|my|our|just|also)\\b)";
-      // Lookbehind placed before a token separator: the previous character must not
-      // be a sentence-ending ".", unless it closes an address abbreviation
-      // ("St.", "Brgy.", "Sto."). Without it the span ran past the sentence end:
-      // "...Cainta. I play guitar" was captured as "...Cainta. I play".
-      const NO_SENT_END = "(?<=\\b(?:Sto|Sta|St|Ave|Blvd|Rd|Dr|Ln|Hwy|Ext|Brgy|Subd|Bldg|Blk|Mt|Jr|Sr)\\.|[^.])";
-      const CONT = "(?:\\s*,\\s*" + NOT_CONNECTOR + "(?:" + AREA + "\\.?\\s+)?[A-Z][\\w.-]*(?:" + NO_SENT_END + "\\s+" + NOT_CONNECTOR + "[A-Z][\\w.-]*){0,2}){0,4}";
+      // Case-sensitive on purpose. The old /i flag made [A-Z] match any lowercase
+      // word, so a token run continued through prose ("Makati City please call"
+      // was captured as "... Cityplease call"). Keywords are matched
+      // case-insensitively with ciLiteral() instead.
+      const ws = (...w) => w.map(ciLiteral).join("\\s+");
+      const alt = (arr) => "(?:" + arr.map(ciLiteral).join("|") + ")";
+      const STREET = alt(PH_STREET_TYPES);
+      const AREA = alt(PH_AREA_MARKERS);
+      const UNIT = alt(PH_UNIT_MARKERS);
+      const NUMBERED_SUB = alt(["Zone", "Sector", "Phase", "Block", "Blk", "Lot", "Unit", "Bldg", "Building", "Floor", "Flr", "Rm", "Room"]);
+      // Words that cannot start a new component after a comma ("..., and the rent").
+      const AREA_STOP = _areaStopGuard;
+      const CONNECTORS = alt(["and", "or", "but", "the", "a", "an", "with", "for", "then", "so", "which", "who", "that", "is", "are", "was", "were", "near", "beside", "behind", "across", "along", "at", "in", "on", "by", "to", "from", "please", "pls", "kindly", "thanks", "can", "could", "i", "we", "you", "my", "our", "just", "also", "call", "text", "if", "when", "since", "because", "while", "after", "before", "where", "what", "how", "why", "will", "would", "should", "it", "its", "this", "these", "those", "there", "here", "has", "have", "had", "do", "does", "did", "not"]);
+      const NOT_CONNECTOR = "(?!" + CONNECTORS + "\\b)";
+      // A "." ends the sentence unless it closes an address abbreviation ("St.", "Brgy.").
+      const NO_SENT_END = "(?<=\\b" + alt(["Sto", "Sta", "St", "Ave", "Blvd", "Rd", "Dr", "Ln", "Hwy", "Ext", "Brgy", "Subd", "Bldg", "Blk", "Mt", "Jr", "Sr"]) + "\\.|[^.])";
+
+      // Components that may follow a comma in an address. Each one is a whole
+      // unit, so a span never ends in the middle of a number or a street:
+      //   CONT_AREA     area marker + name or number   ("Brgy. Pinagsama", "Purok 3")
+      //   CONT_NUMBERED sub-area with a number          ("Zone 2", "Blk 5", "Unit 9B")
+      //   CONT_STREET   number + street name + type     ("31 Orchid Drive")
+      //   CONT_TOKENS   1-3 capitalised words           ("Narra Tower", "Makati City")
+      // A name token stops before a request word glued to it without a space
+      // ("Makati Cityplease call" -> "Makati City"). The word boundary keeps real
+      // names such as "Pleasant" or "Callaway" intact.
+      // "please" has no boundary check so "Cityplease call" stops too; "call" needs one
+      // so "Macallan" is not cut.
+      const GLUED_REQUEST = alt(["please", "pls", "kindly", "thanks"]);
+      const WORD = "(?:(?!" + GLUED_REQUEST + "|" + ciLiteral("call") + "\\b)[\\w.\\u00C0-\\u024F-])";
+      // A component is written in one case. Capitalized words continue freely
+      // ("Makati City"). Lowercase words, common in chat ("brgy. san roque,
+      // cainta"), are accepted only as a whole component: each word passes the
+      // stopword / connector guards, and the component must end at punctuation,
+      // the end of the text, or right before a connector. So "cebu city and the
+      // flood" keeps "cebu city", and "manila please call me" keeps "manila".
+      const LOWER_END = "(?=\\s*(?:[,.;:!?)]|$)|\\s+" + CONNECTORS + "\\b)";
+      const LOWER_WORD = AREA_STOP + NOT_CONNECTOR + "[a-z]" + WORD + "*";
+      // A comma component names a locality, so place nouns are allowed in it
+      // ("cebu city", "laguna province"); the rest of the area stopwords still apply.
+      const PLACE_NOUNS = new Set(["city", "province", "municipality", "region", "district", "zone", "area", "ward", "sector", "phase", "extension"]);
+      const COMP_STOP = "(?!(?:" + PH_AREA_FOLLOW_STOPWORDS.filter(w => !PLACE_NOUNS.has(w)).map(ciLiteral).join("|") + ")\\b)";
+      const COMP_LOWER_WORD = COMP_STOP + NOT_CONNECTOR + "[a-z]" + WORD + "*";
+      // A capitalised run may end with the number of a numbered section right after a
+      // numbering word: "Camella Homes Phase 2", "Villa Zone 3", "Phase II". The number
+      // is only taken after those words, so "Makati City 2025" stays out of the span.
+      const CAP_RUN = "[A-Z]" + WORD + "*(?:" + NO_SENT_END + "\\s+" + NOT_CONNECTOR + "[A-Z]" + WORD + "*){0,2}" +
+        "(?:(?<=\\b" + NUMBERED_SUB + ")\\s+(?:#?\\d+[A-Za-z]?|[IVX]{1,4})\\b)?";
+      const LOWER_RUN = LOWER_WORD + "(?:\\s+" + LOWER_WORD + "){0,2}" + LOWER_END;
+      const COMP_LOWER_RUN = COMP_LOWER_WORD + "(?:\\s+" + COMP_LOWER_WORD + "){0,2}" + LOWER_END;
+      const CONT_TOKENS = "(?:" + CAP_RUN + "|" + COMP_LOWER_RUN + ")";
+      const CONT_AREA = AREA + "\\.?\\s+" + AREA_STOP + "(?:" +
+        "[A-Z0-9]" + WORD + "*(?:" + NO_SENT_END + "\\s+" + AREA_STOP + NOT_CONNECTOR + "[A-Z]" + WORD + "*){0,2}" +
+        "|" + LOWER_RUN +
+        "|\\d+[A-Za-z]?\\b" +
+      ")";
+      const CONT_NUMBERED = NUMBERED_SUB + "\\.?\\s*#?\\s*\\d+(?:-?[A-Za-z])?\\b";
+      const CONT_STREET = "\\d+[A-Za-z]?\\s+(?:" + NOT_CONNECTOR + "[A-Za-z][\\w.\\u00C0-\\u024F-]*\\s+){1,3}" + STREET + "\\b\\.?";
+      const STREET_NAME = "(?:" + NOT_CONNECTOR + "[A-Za-z][\\w.\\u00C0-\\u024F-]*\\s+){1,3}" + STREET + "\\b\\.?";
+      // A comma component that is a nationality word ("..., Dumaguete City, Filipino.")
+      // is a separate disclosure, so it does not extend the address span. The
+      // nationality is still reported by the gazetteer.
+      const NATIONALITY_COMP_STOP = "(?!(?:" + ["Filipino", "Filipina", "Pilipino", "Pilipina", "Pinoy", "Pinay",
+        "Chinese", "Japanese", "Korean", "Vietnamese", "Indonesian", "Malaysian", "Singaporean", "American",
+        "British", "Australian", "Canadian", "Indian", "Thai", "Taiwanese", "German", "French", "Spanish",
+        "Italian", "Russian", "Mexican", "Brazilian"].map(ciLiteral).join("|") + ")\\b)";
+      const CONT = "(?:\\s*,\\s*" + NOT_CONNECTOR + NATIONALITY_COMP_STOP + "(?:" + CONT_AREA + "|" + CONT_NUMBERED + "|" + CONT_STREET + "|" + CONT_TOKENS + ")){0,5}";
+
+      const UNIT_RUN = UNIT + "\\.?\\s*#?\\s*\\d+(?:-?[A-Za-z])?";
+      const LOCALITY_HINTS = ["Manila", "Quezon", "Makati", "Caloocan", "Las Piñas", "Pasig", "Cainta", "Antipolo", "Bacoor", "Cavite", "Laguna", "Bulacan", "Pampanga", "San Juan", "Valenzuela", "Parañaque", "Muntinlupa", "Marikina", "Pasay", "Taguig", "Pateros", "Navotas", "Malabon", "Unit", "Block", "Building", "Subdivision", "Road", "Avenue", "Boulevard"];
+
       return new RegExp(
         "(?:" +
-          // A. number [unit run] name(s) street-type (+ continuation)
-          // The street NAME is required ({1,3}): a bare "3 Dr." / "2 Ave" / "5 Ext"
-          // is a count + abbreviation ("3 Dr. appointments"), not an address.
-          "\\b(?:Blk|Block|Lot|Unit|No)\\.?\\s*\\d+[A-Za-z]?(?:[,\\s]+(?:Blk|Block|Lot|Unit)\\.?\\s*\\d+[A-Za-z]?)*[\\s,]+(?:[A-Za-z][\\w.-]*\\s+){1,3}" + STREET + "\\b\\.?" + CONT +
+          // A. number-led address: "Blk 5 Lot 12 Mabini Ave." / "123 Rizal St."
+          //    The street NAME is required ({1,3}) so "3 Dr. appointments" is not an address.
+          "\\b" + alt(["Blk", "Block", "Lot", "Unit", "No"]) + "\\.?\\s*\\d+[A-Za-z]?(?:[,\\s]+" + alt(["Blk", "Block", "Lot", "Unit"]) + "\\.?\\s*\\d+[A-Za-z]?)*[\\s,]+(?:[A-Za-z][\\w.\\u00C0-\\u024F-]*\\s+){1,3}" + STREET + "\\b\\.?" + CONT +
           "|" +
-          "\\b\\d+[A-Za-z]?[\\s,]+(?:[A-Za-z][\\w.-]*\\s+){1,3}" + STREET + "\\b\\.?" + CONT +
+          "\\b\\d+[A-Za-z]?[\\s,]+(?:" + NOT_CONNECTOR + "[A-Za-z][\\w.\\u00C0-\\u024F-]*\\s+){1,3}" + STREET + "\\b\\.?" + CONT +
           "|" +
-          // B. area marker + PROPER-NOUN name (+ continuation).
-          //    AREA_STOP rejects a following common word so "barangay captain"
-          //    and "barangay in Batanes" are NOT treated as an address.
-          //    Each extra name token is also checked against the stopword list so the
-          //    span stops before "is a" / "play basketball" instead of swallowing them.
-          "\\b" + AREA + "\\.?\\s+" + AREA_STOP + "[A-Za-z0-9][\\w.-]*(?:" + NO_SENT_END + "\\s+" + AREA_STOP + "[A-Za-z0-9][\\w.-]*){0,2}" + CONT +
+          // B. area marker + proper-noun name (+ continuation).
+          //    AREA_STOP rejects "barangay captain", "barangay in Batanes", etc.
+          "\\b" + AREA + "\\.?\\s+" + AREA_STOP + "[A-Za-z0-9][\\w.\\u00C0-\\u024F-]*(?:" + NO_SENT_END + "\\s+" + AREA_STOP + "[A-Za-z0-9][\\w.\\u00C0-\\u024F-]*){0,2}" + CONT +
           "|" +
-          // C. unit/building marker + a NUMERIC identifier (+ optional building name)
-          //    The identifier must contain a digit (e.g. "4B", "5", "12") so common
-          //    words like "Lot of", "Unit tests", "Block diagram" do NOT match.
-          //    Chained markers ("Lot 5 Block 3 Phase 2") and the following building /
-          //    subdivision name are kept in ONE span, then the continuation consumes
-          //    ", City, Province". Free tokens are stopword-guarded so "unit 4 tests
-          //    and ..." does not run on. The structural validator additionally
-          //    requires corroboration for a lone "Unit 4".
-          "\\b(?:Unit|Blk|Block|Lot|Bldg|Building|Floor|Flr|Rm|Room|Phase)\\.?\\s*#?\\s*\\d+(?:-?[A-Za-z])?" +
-            "(?:[,\\s]+(?:Unit|Blk|Block|Lot|Bldg|Building|Floor|Flr|Rm|Room|Phase)\\.?\\s*#?\\s*\\d+(?:-?[A-Za-z])?)*" +
-            "(?:" + NO_SENT_END + "[,\\s]+" + AREA_STOP + "[A-Za-z0-9][\\w.-]*){0,3}" +
-            "(?:\\s+" + STREET + "\\b\\.?)?" + CONT +
+          // C. unit / block / lot marker with a numeric id, chained markers, an optional
+          //    building name, then the shared continuation. The structural validator still
+          //    requires corroboration for a lone "Unit 4" (course unit, exam block).
+          "\\b" + UNIT_RUN + "(?:[,\\s]+" + UNIT_RUN + ")*" +
+          "(?:\\s+" + AREA_STOP + CAP_RUN + ")?" +
+          "(?:\\s+" + STREET + "\\b\\.?)?" + CONT +
           "|" +
-          // D. labeled address field
-          // Only match if followed by typical address components:
-          // - Street names (Rizal, Mabini, etc.)
-          // - Unit/building prefixes (Unit, Blk, Floor, etc.)
-          // - Area markers (Brgy, Subdivision, etc.)
-          // - City/town names (Manila, Quezon, etc.)
-          // NOT just any hex string like MAC addresses (20-0B-74-46-74-46)
-          "\\baddress\\s*[:=]\\s*(?=" +
-            "(?:[A-Za-z0-9]+\\s+)+(?:" + STREET + "|" + AREA + "|Street|Avenue|Road|Boulevard|Unit|Block|Building|Brgy|Subdivision|Purok|Sitio|" +
-            // Common city/municipality names in PH
-            "Manila|Quezon|Makati|Caloocan|Las Piñas|Pasig|Cainta|Antipolo|Bacoor|Cavite|Laguna|Bulacan|Pampanga|" +
-            "San Juan|Valenzuela|Parañaque|Muntinlupa|Marikina|Pasay|Taguig|Pateros|Navotas|Malabon" +
-          ")\\b)" +
-          "[A-Za-z0-9][^.!?\\n]{2,80}" +
+          // D. labeled address field: only when followed by a recognisable address component.
+          //    NOT just any hex string like MAC addresses (20-0B-74-46-74-46).
+          // Capture group 1 is the value only. The "Address:" label (and a word
+          // before it such as "Billing") stays out of the finding and the display.
+          "\\b" + ws("address") + "\\s*[:=]\\s*(?=(?:[A-Za-z0-9]+\\s+)+(?:" + STREET + "|" + AREA + "|" + LOCALITY_HINTS.map(ciLiteral).join("|") + ")\\b)" + "(" +
+          // The value is read with the same component grammar as the other
+          // alternatives (CONT_*), not as free text. Free text stopped at the
+          // first "." ("Address: 123 Rizal St., Brgy. San Roque" split into two
+          // findings at "St.") and ran into prose when there was no period
+          // ("..., Manila please call me").
+          // A value may chain parts with spaces before the first comma
+          // ("Blk 5 Lot 12 Mabini Ave"), so a street name + street type also counts
+          // as a part after a number.
+          "(?:" + CONT_STREET + "|" + CONT_NUMBERED + "|" + CONT_AREA + "|" + CONT_TOKENS + ")" +
+          "(?:[ \\t,]+(?:" + CONT_STREET + "|" + CONT_NUMBERED + "|" + STREET_NAME + "|" + CONT_AREA + ")){0,3}" + CONT + ")" +
           "|" +
-          // E. residence cue + street name + street-type (no number) (+ continuation)
-          // Uses capture group to extract only the address part (without the cue)
-          "\\b(?:I\\s+live\\s+(?:at|in)|I\\s+reside\\s+(?:at|in)|my\\s+(?:home\\s+)?address\\s+is|located\\s+at|residing\\s+at)\\s+((?:[A-Za-z][\\w.-]*\\s+){1,3}" + STREET + "\\b\\.?" + CONT + ")" +
+          // E. residence cue + street name + street-type, no number (+ continuation).
+          //    Capture group 1 is the address without the cue.
+          "\\b(?:" + ws("I", "live") + "\\s+" + alt(["at", "in"]) + "|" + ws("I", "reside") + "\\s+" + alt(["at", "in"]) + "|" + ws("my") + "\\s+(?:home\\s+)?" + ws("address") + "\\s+" + ciLiteral("is") + "|" + ws("located") + "\\s+" + ciLiteral("at") + "|" + ws("residing") + "\\s+" + ciLiteral("at") + ")\\s+" +
+          "((?:[A-Za-z][\\w.\\u00C0-\\u024F-]*\\s+){1,3}" + STREET + "\\b\\.?" + CONT + ")" +
         ")",
-        "gi"
+        "g"
       );
     })(),
     // Moderate (Significant) — base score 5. The display `risk` must match the
@@ -1585,7 +1667,11 @@ const TRUSTPROMPT_PATTERNS = [
         // Collect all potential next words to check
         const wordsToCheck = new Set();
         if (wordAfterBrgy && wordAfterBrgy[1]) {
-          wordsToCheck.add(wordAfterBrgy[1]);
+          // "Brgy. Bagong Silang" / "Brgy. New Era": a Capitalized name leader followed by
+          // a Capitalized word is a place name, not prose, so it is not checked as a stopword.
+          const orig = rawMatch.match(/\b(?:barangay|brgy)\b\.?\s+([A-Za-z]+)\s+([A-Za-z]+)/i);
+          const isNamePhrase = !!orig && isAreaNameLeaderPhrase(orig[1], orig[2]);
+          if (!isNamePhrase) wordsToCheck.add(wordAfterBrgy[1]);
         }
         // The word AFTER the match only matters for a bare "Brgy. X" mention. A
         // full multi-part address ("45 Mabini St., Brgy. San Roque, Cainta.") ends
@@ -1637,73 +1723,274 @@ const TRUSTPROMPT_PATTERNS = [
     id: "birthday_date",
     label: "Birthday (Date Format)",
     reason: "Birth dates are direct personal identifiers under RA 10173 and are sensitive demographic information. When combined with other information like name or location, they enable identity theft, age discrimination, and targeted fraud. Birth dates can be used to derive astrolithic predictions or other personal inferences.",
-    regex: /(?:0?[1-9]|1[0-2])[-\/\.](0?[1-9]|[12]\d|3[01])[-\/\.](19|20)?\d{2}|(?:0?[1-9]|[12]\d|3[01])[-\/\.](0?[1-9]|1[0-2])[-\/\.](19|20)?\d{2}|(January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\s+(0?[1-9]|[12]\d|3[01]),?\s+(19|20)\d{2}|(0?[1-9]|[12]\d|3[01])\s+(January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\s+(19|20)\d{2}/gi,
+    regex: /\b(?:19|20)\d{2}[-\/\.](?:0?[1-9]|1[0-2])[-\/\.](?:0?[1-9]|[12]\d|3[01])\b|\b(?:[01]?[0-9]|1[0-2])[-\/\.](?:[0-3]?[0-9])[-\/\.](?:19|20)\d{2}\b|\b(?:[0-3]?[0-9])[-\/\.](?:[01]?[0-9]|1[0-2])[-\/\.](?:19|20)\d{2}\b|\b(?:(?:[01]?[0-9]|1[0-2])[-\/\.](?:[0-3]?[0-9]))(?![-\/\.]\d)\b|\b(?:(?:[0-3]?[0-9])[-\/\.](?:[01]?[0-9]|1[0-2]))(?![-\/\.]\d)\b|(January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\s+(?:0?[1-9]|[12]\d|3[01]),?\s+(?:19|20)\d{2}|(January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\s+(?:0?[1-9]|[12]\d|3[01])(?:\s+|$|[,\.\!\?;:\)])|(?:0?[1-9]|[12]\d|3[01])\s+(?:January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\s+(?:19|20)\d{2}|(?:0?[1-9]|[12]\d|3[01])\s+(?:January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)(?:\s+|$|[,\.\!\?;:\)])/gi,
     risk: "moderate",
     validate: null,
     contextFilter: function(rawMatch, fullText, matchIndex) {
-      // TASK: Suppress false positives when the date is NOT a birthdate
+      // COMPREHENSIVE BIRTHDAY DATE CONTEXT FILTER
+      // Suppresses dates that appear in non-PII contexts (documents, events, references, etc.)
+      // Allows only dates that are actual personal birthday disclosures
       
       if (!fullText || typeof fullText !== "string") return true; // No context, allow it
       
-      // Extract surrounding context (±150 chars before and after)
+      // Extract surrounding context (±150 chars before and after for analysis)
       const contextStart = Math.max(0, matchIndex - 150);
       const contextEnd = Math.min(fullText.length, matchIndex + rawMatch.length + 150);
       const context = fullText.substring(contextStart, contextEnd).toLowerCase();
       const beforeMatch = fullText.substring(matchIndex - 10, matchIndex);
       const afterMatch = fullText.substring(matchIndex + rawMatch.length, matchIndex + rawMatch.length + 10);
       
-      // CRITICAL: Check if this date fragment is part of a longer dash-separated reference number
-      // Examples: "07-12-3456-789" (claim ref), "02-1234-567-1234567" (PWD ID)
-      // Look for dash immediately before or after the matched date
-      const surroundedByDashes = /\d-/.test(beforeMatch) || /-\d/.test(afterMatch);
-      if (surroundedByDashes) {
-        return false; // Suppress - this is part of a reference/ID number, not a standalone date
+      // ── PERSONAL BIRTHDAY INDICATORS (Check FIRST for month-day formats) ───────────
+      // For short date formats (month-day without year), if explicit birthday language exists,
+      // flag immediately without further context checks
+      const isShortFormat = /^\d{1,2}[-\/\.]\d{1,2}$/.test(rawMatch.trim());
+      
+      if (isShortFormat) {
+        const birthdayIndicators = [
+          /\b(my\s+birthday|birthday\s+is|i\s+was\s+born|born\s+on|born\s+in|date\s+of\s+birth|dob\s*[:=]?|birthdate\s*[:=]?)\b/i,
+          /\b(turned|turning|just\s+turned|will\s+turn|when\s+i\s+was|on\s+my\s+(?:\d+th\s+)?birthday)\b/i,
+        ];
+        
+        if (birthdayIndicators.some(p => p.test(context))) {
+          return true; // Allow it - this is explicitly a birthday
+        }
       }
       
-      // CRITICAL: Check if this is IMMEDIATELY part of a driver's license number
-      // Format: Letter-2digits-2digits-6digits (e.g., C51-23-016208)
-      // Only suppress if the matched date is actually adjacent to or within the DL pattern
-      // NOT if the DL appears elsewhere in the text
+      // ── STRUCTURAL DATE CONTEXTS (Part of Reference Numbers/IDs) ────────────────────
+      
+      // Check if date is part of a dash-separated reference number
+      // Examples: "07-12-3456-789" (claim ref), "02-1234-567-1234567" (PWD ID)
+      const surroundedByDashes = /\d-/.test(beforeMatch) || /-\d/.test(afterMatch);
+      if (surroundedByDashes && !isShortFormat) {
+        return false;
+      }
+      
+      // Check if date is part of a driver's license number (Letter-DD-DD-DDDDDD)
       const beforeContext = fullText.substring(Math.max(0, matchIndex - 20), matchIndex);
       const afterContext = fullText.substring(matchIndex + rawMatch.length, Math.min(fullText.length, matchIndex + rawMatch.length + 20));
       const immediateContext = beforeContext + rawMatch + afterContext;
       
-      // Check if this date is immediately part of a DL pattern (not just nearby)
-      const driverLicensePattern = /[A-Z]\d{2}-\d{2}-\d{6}/i;
-      if (driverLicensePattern.test(immediateContext)) {
-        return false; // Suppress - this is part of a driver's license number
+      if (/[A-Z]\d{2}-\d{2}-\d{6}/i.test(immediateContext)) {
+        return false;
       }
       
-      // Check if this date is part of an IPv4 address (digits.digits.digits.digits pattern)
-      const ipv4Pattern = /\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}/;
-      if (ipv4Pattern.test(context)) {
-        return false; // Suppress - this is part of an IP address
+      // Check if date is part of an IPv4 address
+      if (/\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}/.test(context)) {
+        return false;
       }
       
-      // Check if this date is an EXPIRY DATE (highest priority non-birthdate)
-      // Must check BEFORE other patterns to catch "expiry date is on nov 23, 2026"
+      // Check if date is part of a phone number or SSN pattern
+      if (/\d{3}[-\.]?\d{3}[-\.]?\d{4}|[0-9]{3}[-\s]?[0-9]{2}[-\s]?[0-9]{4}/.test(context)) {
+        return false;
+      }
+      
+      // ── EXPIRY & VALIDITY CONTEXTS ────────────────────────────────────────────────────
       const expiryPatterns = [
-        /\b(expir[a-z]*|exp(?:ires?|iration|iry)|valid\s+(?:until|thru)|good\s+until|use\s+by|best\s+by|sell\s+by)\b/i,
+        /\b(expir[a-z]*|exp(?:ires?|iration|iry)|valid\s+(?:until|thru|through)|good\s+until|use\s+by|best\s+by|sell\s+by|best\s+before)\b/i,
         /\b(exp|expiry|expn)\s*[:=]?\s*\d/i,
-        /\b(card|subscription|membership|license|permit|visa|passport)\s+(?:expir|expire|exp|valid)\b/i,
+        /\b(card|subscription|membership|license|permit|visa|passport|insurance|coverage|warranty)\s+(?:expir|expire|exp|valid|renewal)/i,
+        /\b(until|through|till|thru)\s+(?:the\s+)?\w+\s+\d{1,2},?\s+\d{4}/i,
       ];
       
       if (expiryPatterns.some(p => p.test(context))) {
-        return false; // Suppress - this is an expiry date, not a birthdate
+        return false;
       }
       
-      // Check if this date is part of a shipping/order/document reference
+      // ── SHIPPING, ORDER & DELIVERY CONTEXTS ───────────────────────────────────────────
       const shippingPatterns = [
-        /\b(order|ship|shipped|delivery|invoice|receipt|reference|sent|mailed|posted)\s+(?:on|from|date)?\s*[:\-\s]?\d{1,2}[-\/\.]\d{1,2}[-\/\.]/i,
-        /\b(shipping|order|delivery)\s+(?:date|reference|id|number)?\s*[:=]?\s*\d{1,2}[-\/\.]\d{1,2}[-\/\.]/i,
-        /\d{1,2}[-\/\.]\d{1,2}[-\/\.]\d{2,4}\s+(?:to\s+)?(?:warehouse|address|destination|recipient)/i,
+        /\b(order|ship|shipped|delivery|invoice|receipt|reference|sent|mailed|posted|tracked|tracking)\s+(?:on|from|date)?\s*[:\-\s]?\d{1,2}[-\/\.]\d{1,2}[-\/\.]/i,
+        /\b(shipping|order|delivery|shipment|parcel|package)\s+(?:date|reference|id|number|status)?\s*[:=]?\s*\d{1,2}[-\/\.]\d{1,2}[-\/\.]/i,
+        /\d{1,2}[-\/\.]\d{1,2}[-\/\.]\d{2,4}\s+(?:to\s+)?(?:warehouse|address|destination|recipient|customer)/i,
+        /\b(dispatched|received|arrived|in\s+transit)\s+(?:on)?\s+(?:the\s+)?(?:\w+\s+)?\d{1,2},?\s+\d{4}/i,
       ];
       
       if (shippingPatterns.some(p => p.test(context))) {
-        return false; // Suppress - this is a shipping/order date, not a birth date
+        return false;
       }
       
-      return true; // Allow the match (likely a genuine birth date)
+      // ── EVENT, MEETING & SCHEDULE CONTEXTS ────────────────────────────────────────────
+      const eventPatterns = [
+        /\b(event|conference|meeting|webinar|workshop|seminar|presentation|show|concert|festival|gig|performance|rally|gathering|deadline|registration|schedule|scheduled|scheduled for)\b/i,
+        /\b(event\s+is\s+on|on\s+\d{1,2}[-\/\.]\d{1,2}[-\/\.]\d{2,4}\s+at\s+\d{1,2}(?::|\s)(?:am|pm|AM|PM))/i,
+        /\b(deadline\s+(?:for|is)|registration\s+(?:closes|deadline|ends|due)|closes?\s+on)/i,
+        /\b(opens?|starts?|begins?|ends?|closes?|happening?|scheduled?|postponed|cancelled|rescheduled)\s+(?:on|at)?\s*(?:the\s+)?\d{1,2}[-\/\.]\d{1,2}[-\/\.]\d{2,4}/i,
+        /\d{1,2}[-\/\.]\d{1,2}[-\/\.]\d{2,4}\s+(?:at\s+\d{1,2}(?::|\s)(?:am|pm|AM|PM)|and|,|time|o'clock|hours?)/i,
+        /\b(save\s+the\s+date|mark\s+your\s+calendar)\b/i,
+      ];
+      
+      if (eventPatterns.some(p => p.test(context))) {
+        return false;
+      }
+      
+      // ── CONTRACT, AGREEMENT & LEGAL DOCUMENT CONTEXTS ────────────────────────────────
+      const contractPatterns = [
+        /\b(contract|agreement|document|deed|lease|license|policy|insurance|warrant|indenture|amendment|addendum|clause|terms|conditions)\b/i,
+        /\b(signed|executed|dated|effective|commencement|termination|renewal|renew|renews|expires?|expiration|notice)\s+(?:on|date|from|until)?\s*(?:the\s+)?\w+\s+\d{1,2},?\s+\d{4}/i,
+        /\b(signed|executed|dated|effective|commencement|termination|renewal|renew|renews|expires?|expiration|notice)\s+(?:on|date|from|until)?\s*\d{1,2}[-\/\.]\d{1,2}[-\/\.]\d{2,4}/i,
+        /\b(contract|agreement|document|deed|lease|policy)\s+(?:was\s+)?(?:signed|executed|dated|effective|commencement)/i,
+        /\b(next\s+renewal|renewal\s+date|term\s+(?:begins?|ends?|expires?)|notice\s+(?:required|given|served))\b/i,
+      ];
+      
+      if (contractPatterns.some(p => p.test(context))) {
+        return false;
+      }
+      
+      // ── HISTORICAL, CURRENT & TEMPORAL REFERENCE CONTEXTS ────────────────────────────
+      const temporalPatterns = [
+        /\b(today\s+is|current\s+date|as\s+of|on\s+this\s+date|this\s+date|the\s+date\s+is|date\s+today)\b/i,
+        /\b(yesterday|today|tomorrow|last\s+(?:week|month|year|day)|next\s+(?:week|month|year|day))\b/i,
+        /\b(january|february|march|april|may|june|july|august|september|october|november|december)\s+\d{1,2},\s+\d{4}\s+(?:was|is|will\s+be)/i,
+        /\b(in\s+\d{4}|during\s+\d{4}|since\s+\d{4}|from\s+\d{4}|back\s+in|around|circa|approximately)\b/i,
+        /\b(historical|historic|historical record|past|previously|before|after|occurred|happened|took\s+place)\b/i,
+      ];
+      
+      if (temporalPatterns.some(p => p.test(context))) {
+        return false;
+      }
+      
+      // ── PUBLICATION, FILING & RECORD CONTEXTS ────────────────────────────────────────
+      const recordPatterns = [
+        /\b(published|filed|submitted|recorded|registered|created|updated|modified|last\s+modified|created\s+on)\s+(?:on|date)?\s*(?:the\s+)?(?:\w+\s+)?\d{1,2},?\s+\d{4}/i,
+        /\b(publication|filing|submission|record|registration|creation|updated|modified)\s+(?:date|on|at|in)\s*[:=]?\s*\d{1,2}[-\/\.]\d{1,2}[-\/\.]\d{2,4}/i,
+        /\b(article|post|news|press\s+release|report|bulletin|announcement)\s+(?:dated|from|on)\s+(?:the\s+)?(?:\w+\s+)?\d{1,2},?\s+\d{4}/i,
+        /\b(copyright|©|®|™)\s+\d{4}|\d{4}\s+(?:©|®|™)/i,
+      ];
+      
+      if (recordPatterns.some(p => p.test(context))) {
+        return false;
+      }
+      
+      // ── MEDICAL, APPOINTMENT & HEALTHCARE CONTEXTS ────────────────────────────────────
+      const medicalPatterns = [
+        /\b(appointment|visit|surgery|procedure|injection|vaccine|vaccination|dose|treatment|therapy|test|scan|examination|check-up|checkup)\s+(?:on|date|scheduled)?\s*(?:the\s+)?(?:\w+\s+)?\d{1,2},?\s+\d{4}/i,
+        /\b(admitted|discharged|surgery\s+date|operation\s+date|procedure\s+date)\s+(?:on|date)?\s*\d{1,2}[-\/\.]\d{1,2}[-\/\.]\d{2,4}/i,
+        /\b(patient|hospital|clinic|doctor|physician|medical)\b/i,
+      ];
+      
+      if (medicalPatterns.some(p => p.test(context))) {
+        return false;
+      }
+      
+      // ── FINANCIAL, TRANSACTION & PAYMENT CONTEXTS ─────────────────────────────────────
+      const financialPatterns = [
+        /\b(payment|paid|transaction|transfer|invoice|bill|receipt|purchase|bought|sold|charged|refund|credit|debit)\s+(?:on|date)?\s*(?:the\s+)?(?:\w+\s+)?\d{1,2},?\s+\d{4}/i,
+        /\b(invoice|payment|transaction|purchase|receipt)\s+(?:date|number|id)?\s*[:=]?\s*\d{1,2}[-\/\.]\d{1,2}[-\/\.]\d{2,4}/i,
+        /\b(balance\s+as\s+of|statement\s+date|tax\s+year|fiscal\s+year)\s+(?:\w+\s+)?\d{1,2},?\s+\d{4}/i,
+      ];
+      
+      if (financialPatterns.some(p => p.test(context))) {
+        return false;
+      }
+      
+      // ── TRAVEL, VISA & BORDER CONTEXTS ───────────────────────────────────────────────
+      const travelPatterns = [
+        /\b(flight|departure|arrival|check-in|check-out|hotel|reservation|booking|visa|entry|exit|border|customs|passport|ticket)\s+(?:on|date)?\s*(?:the\s+)?(?:\w+\s+)?\d{1,2},?\s+\d{4}/i,
+        /\b(departed|arrived|scheduled\s+for|booked\s+for|confirmed\s+for)\s+(?:the\s+)?(?:\w+\s+)?\d{1,2},?\s+\d{4}/i,
+        /\b(travel\s+date|departure\s+date|arrival\s+date|check-in\s+date|check-out\s+date)\b/i,
+      ];
+      
+      if (travelPatterns.some(p => p.test(context))) {
+        return false;
+      }
+      
+      // ── EDUCATION & ENROLLMENT CONTEXTS ──────────────────────────────────────────────
+      const educationPatterns = [
+        /\b(enrollment|enrolled|graduation|graduated|semester|term|course|class|assignment|due\s+date|deadline|started|completed)\s+(?:on|date)?\s*(?:the\s+)?(?:\w+\s+)?\d{1,2},?\s+\d{4}/i,
+        /\b(school|university|college|academy|institute|student|graduate)\s+(?:since|from|in)\s+\d{4}/i,
+      ];
+      
+      if (educationPatterns.some(p => p.test(context))) {
+        return false;
+      }
+      
+      // ── EMPLOYMENT & HR CONTEXTS ─────────────────────────────────────────────────────
+      const employmentPatterns = [
+        /\b(hired|employed|started|resigned|retired|left|joined|terminated|laid\s+off|promoted|transferred)\s+(?:on|date)?\s*(?:the\s+)?(?:\w+\s+)?\d{1,2},?\s+\d{4}/i,
+        /\b(employment\s+date|start\s+date|end\s+date|hire\s+date|retirement\s+date)\b/i,
+        /\b(worked\s+(?:since|from|until)|tenure\s+(?:since|from))\s+(?:the\s+)?(?:\w+\s+)?\d{1,2},?\s+\d{4}/i,
+      ];
+      
+      if (employmentPatterns.some(p => p.test(context))) {
+        return false;
+      }
+      
+      // ── LEGAL CASE & COURT CONTEXTS ──────────────────────────────────────────────────
+      const legalPatterns = [
+        /\b(court|case|lawsuit|trial|judgment|verdict|sentencing|hearing|plea|filing|appealed?)\s+(?:on|date)?\s*(?:the\s+)?(?:\w+\s+)?\d{1,2},?\s+\d{4}/i,
+        /\b(case\s+(?:date|number)|hearing\s+date|trial\s+date|judgment\s+date)\b/i,
+      ];
+      
+      if (legalPatterns.some(p => p.test(context))) {
+        return false;
+      }
+      
+      // ── SPORTS, COMPETITION & ENTERTAINMENT CONTEXTS ──────────────────────────────────
+      const sportsPatterns = [
+        /\b(game|match|competition|tournament|championship|playoffs?|season|race|event|performance|show|premiere|release)\s+(?:on|date)?\s*(?:the\s+)?(?:\w+\s+)?\d{1,2},?\s+\d{4}/i,
+        /\b(released?|premiered?|aired?|broadcasted?|screened?)\s+(?:on|date)?\s*(?:the\s+)?(?:\w+\s+)?\d{1,2},?\s+\d{4}/i,
+      ];
+      
+      if (sportsPatterns.some(p => p.test(context))) {
+        return false;
+      }
+      
+      // ── REAL ESTATE & PROPERTY CONTEXTS ──────────────────────────────────────────────
+      const propertyPatterns = [
+        /\b(property|real\s+estate|house|apartment|lease|rental|landlord|tenant|purchased?|sold|listing|closing|escrow)\s+(?:on|date)?\s*(?:the\s+)?(?:\w+\s+)?\d{1,2},?\s+\d{4}/i,
+        /\b(closing\s+date|purchase\s+date|sale\s+date|move-in\s+date|move-out\s+date|lease\s+(?:start|end))\b/i,
+      ];
+      
+      if (propertyPatterns.some(p => p.test(context))) {
+        return false;
+      }
+      
+      // ── PROJECT & DEADLINE CONTEXTS ──────────────────────────────────────────────────
+      const projectPatterns = [
+        /\b(project|deadline|deliverable|milestone|sprint|release|launch|deployment|scheduled|due|due\s+date)\s+(?:on|date)?\s*(?:the\s+)?(?:\w+\s+)?\d{1,2},?\s+\d{4}/i,
+        /\b(project\s+(?:start|end|completion)|launch\s+date|release\s+date|go-live\s+date)\b/i,
+      ];
+      
+      if (projectPatterns.some(p => p.test(context))) {
+        return false;
+      }
+      
+      // ── SUBSCRIPTION & SERVICE CONTEXTS ──────────────────────────────────────────────
+      const subscriptionPatterns = [
+        /\b(subscription|renew|renewal|billing\s+date|renewal\s+date|next\s+charge|recurring|auto-renew|canceled?|cancelled?|ended?)\s+(?:on|date)?\s*(?:the\s+)?(?:\w+\s+)?\d{1,2},?\s+\d{4}/i,
+        /\b(expires?|expiration\s+date|valid\s+(?:until|through))\s+(?:the\s+)?(?:\w+\s+)?\d{1,2},?\s+\d{4}/i,
+      ];
+      
+      if (subscriptionPatterns.some(p => p.test(context))) {
+        return false;
+      }
+      
+      // ── MARRIAGE, ANNIVERSARY & WEDDING CONTEXTS ─────────────────────────────────────
+      const marriagePatterns = [
+        /\b(married|marriage|wedding|anniversary|wed|spouse|husband|wife|partner|engaged?|engagement|married\s+on|got\s+married|anniversary\s+is)\b/i,
+        /\b(married|anniversary)\s+(?:on|date)?\s*(?:the\s+)?(?:\w+\s+)?\d{1,2},?\s+\d{4}/i,
+        /\b(anniversary|wedding)\s+is\s+(?:on)?(?:\s+)?(?:the\s+)?\d{1,2}[-\/\.]\d{1,2}[-\/\.]\d{2,4}/i,
+        /\b(chapel|church|wedding|ceremony|vows|bride|groom)\b/i,
+      ];
+      
+      if (marriagePatterns.some(p => p.test(context))) {
+        return false;
+      }
+      
+      // ── PERSONAL BIRTHDAY INDICATORS (Allow these to be flagged) ──────────────────────
+      // Only return true (flag as PII) if we see explicit personal birthday language
+      const birthdayIndicators = [
+        /\b(my\s+birthday|birthday\s+is|i\s+was\s+born|born\s+on|born\s+in|date\s+of\s+birth|dob\s*[:=]?|birthdate\s*[:=]?)\b/i,
+        /\b(turned|turning|just\s+turned|will\s+turn|when\s+i\s+was|on\s+my\s+(?:\d+th\s+)?birthday)\b/i,
+      ];
+      
+      if (birthdayIndicators.some(p => p.test(context))) {
+        return true; // Allow it - this is explicitly a birthday
+      }
+      
+      // ── DEFAULT: SUPPRESS UNKNOWN DATES ──────────────────────────────────────────────
+      // If we can't determine the context, suppress it to avoid false positives
+      // This is conservative: dates without clear context are rarely actual birthdays
+      return false;
     },
     sanitize: (_m) => "[DATE REDACTED]"
   },
@@ -1720,8 +2007,8 @@ const TRUSTPROMPT_PATTERNS = [
     // Alt 1: age|edad with optional suffix (e.g., "age: 30" or "edad = 25 years old")
     // Alt 2: number + years/yrs + REQUIRED "old" suffix (e.g., "30 years old", "25 yrs old")
     // Alt 3: number + y/o or y.o. (e.g., "30 y/o")
-    // Alt 4: tagalog "taong gulang" or "tg"
-    regex: /(?:age|edad)\s*[:=]\s*(\d{1,3})(?:\s+(?:years?|yrs?)\s+old)?|(\d{1,3}\s+(?:years?|yrs?)\s+old)|(\d{1,3}\s+(?:y\/o|y\.o\.))|(?:taong\s+gulang|tg)/gi,
+    // Alt 4: tagalog "taong gulang" or "tg" (with word boundaries to prevent matching "tg" inside words like "mortgage")
+    regex: /(?:age|edad)\s*[:=]\s*(\d{1,3})(?:\s+(?:years?|yrs?)\s+old)?|(\d{1,3}\s+(?:years?|yrs?)\s+old)|(\d{1,3}\s+(?:y\/o|y\.o\.))|(?:taong\s+gulang|\btg\b)/gi,
     risk: "low",
     validate: null,
     contextFilter: function(rawMatch, fullText, matchIndex) {
@@ -1961,7 +2248,7 @@ const TRUSTPROMPT_PATTERNS = [
     id: "ph_id_passport",
     label: "Philippine Passport",
     reason: "Passport issued by the Bureau of Immigration (BI) is an international travel credential and critical identifier under RA 10173 and UNCHR standards. Philippine passports are recognized globally for travel and identity verification purposes.",
-    regex: /(?:passport\s+(?:number|no\.?|no|id|#)?:?\s*)?(?:^|[\s])(?:[A-Za-z]\d{7}[A-Za-z]|[A-Za-z]{2}\d{7}|[A-Za-z]\d{7})(?:\s|$|[^\w])|passport\s+(?:number|no\.?|no|id|#)?:?\s*(?:[A-Za-z]\d{7}[A-Za-z]|[A-Za-z]{2}\d{7}|[A-Za-z]\d{7})/gim,
+    regex: /(?<![A-Za-z])([A-Za-z]\d{7}[A-Za-z]|[A-Za-z]{2}\d{7}|[A-Za-z]\d{7})(?!\w)/gim,
     risk: "high",
     validate: null,
     structuralValidate: structuralValidatePHID_Passport,
@@ -1996,15 +2283,25 @@ const TRUSTPROMPT_PATTERNS = [
       return true; // Allow: Likely a genuine passport number
     },
     sanitize: (m) => {
-      const letters = m.replace(/[0-9\s\-.,;:]/g, "").toUpperCase();
-      const digits = m.replace(/[^0-9]/g, "");
-      if (digits.length === 7) {
-        if (letters.length >= 2) {
-          return letters.slice(0, 2) + digits.slice(0, 2) + "*".repeat(3) + digits.slice(-2);
-        } else if (letters.length === 1) {
-          return letters + digits.slice(0, 2) + "*".repeat(3) + digits.slice(-2);
-        }
+      // Passport format: P8815302A (letter-digits-letter format)
+      // Mask middle 3 digits: P88***02A
+      
+      // Extract the full match and mask strategically
+      const cleanMatch = m.trim();
+      
+      // Try to match the passport number pattern to identify positions
+      const match = cleanMatch.match(/^([A-Z]{1,2})(\d{7,8})([A-Z])?$/);
+      if (match) {
+        const prefix = match[1];      // "P" or "PA" or "PH"
+        const digits = match[2];      // "8815302" (7 or 8 digits)
+        const suffix = match[3] || ""; // "A" or ""
+        
+        // Mask: show first 2 digits, hide middle, show last 2 digits
+        const masked = digits.slice(0, 2) + "*".repeat(digits.length - 4) + digits.slice(-2);
+        return prefix + masked + suffix;
       }
+      
+      // Fallback: mask conservatively
       return "[REDACTED-PASSPORT]";
     }
   },
@@ -2149,6 +2446,36 @@ const TRUSTPROMPT_PATTERNS = [
       
       if (!fullText || typeof fullText !== "string") return true; // No context, allow it
       
+      // CRITICAL FIX: Check if this 10-digit number is part of a 16-digit credit card
+      // The regex may match "Number: 4228085480" (with keyword prefix) or just "4228085480"
+      // We need to find where the actual 10 digits START in the match
+      
+      const sanitizedMatch = rawMatch.replace(/[\s\-]/g, '');
+      
+      // Extract just the 10-digit number from rawMatch
+      let digitStartInMatch = 0;
+      const digitMatch = rawMatch.match(/\d{10}/);
+      if (digitMatch) {
+        digitStartInMatch = rawMatch.indexOf(digitMatch[0]);
+      }
+      
+      // Calculate where the 10 digits actually start in the full text
+      const digitStartInFullText = matchIndex + digitStartInMatch;
+      const digitEndInFullText = digitStartInFullText + 10;
+      
+      // Look for 6 more digits after the 10-digit match (would make it a 16-digit card)
+      const afterDigits = fullText.substring(digitEndInFullText, digitEndInFullText + 10).replace(/[\s\-]/g, '');
+      
+      // Check if we have exactly 6 more digits after our 10 (making a 16-digit card number)
+      if (/^(\d{6})/.test(afterDigits)) {
+        // We found 10 digits + 6 more digits = 16 total
+        // This is likely a credit card where our 10 digits are the first part
+        const tenDigits = fullText.substring(digitStartInFullText, digitEndInFullText).replace(/[\s\-]/g, '');
+        const sixMoreDigits = afterDigits.substring(0, 6);
+        console.log(`[TrustPrompt/creditCardFilter] Suppressed senior citizen ID match (first 10 digits of 16-digit credit card): ${tenDigits}${sixMoreDigits}`);
+        return false; // SUPPRESS: This is part of a credit card, not a senior citizen ID
+      }
+      
       // Extract surrounding context (50 chars before and 30 chars after the match)
       const beforeContext = fullText.substring(Math.max(0, matchIndex - 50), matchIndex).toLowerCase();
       const afterContext = fullText.substring(matchIndex + rawMatch.length, Math.min(fullText.length, matchIndex + rawMatch.length + 30)).toLowerCase();
@@ -2183,13 +2510,13 @@ const TRUSTPROMPT_PATTERNS = [
       // THIRD: Suppress if it's preceded by a decimal point (decimal measurement)
       // When a 10-digit number is directly preceded by "0." or similar, it's likely
       // a measurement like "0.9123456789 milligrams", not a government ID
-      const beforeMatch = fullText.substring(Math.max(0, matchIndex - 5), matchIndex).toLowerCase();
+      const beforeMatch = fullText.substring(Math.max(0, digitStartInFullText - 5), digitStartInFullText).toLowerCase();
       if (/\d\.$/.test(beforeMatch) || /\.\s*$/.test(beforeMatch)) {
         return false; // SUPPRESS: This is a decimal measurement, not an ID
       }
       
       // FOURTH: Check for measurement units in context (within 50 chars after match)
-      const measurementAfter = fullText.substring(matchIndex + rawMatch.length, Math.min(fullText.length, matchIndex + rawMatch.length + 50)).toLowerCase();
+      const measurementAfter = fullText.substring(digitEndInFullText, Math.min(fullText.length, digitEndInFullText + 50)).toLowerCase();
       const unitPatterns = [
         /^\s*(?:milligram|mg|gram|g|liter|l|ml|milliliter|meter|m|cm|kilometer|km|inch|foot|pound|kg|ounce|oz|celsius|fahrenheit|°|%|percent|drops?|tsp|tbsp)\b/i,
       ];
@@ -2224,7 +2551,9 @@ const TRUSTPROMPT_PATTERNS = [
     id: "ph_id_sss",
     label: "SSS (Social Security System)",
     reason: "SSS number is a social insurance identifier linked to employment and benefits under RA 10173. Required for employee registration and benefit claims, it serves as a key employment identifier in the Philippines.",
-    regex: /\d{2}-\d{7}-\d/g,
+    // SSS format: XX-XXXXXXX-X (2-7-1 digits)
+    // Must use negative lookbehind to exclude cases where this is part of a UMID (4-7-1)
+    regex: /(?<!\d)\d{2}-\d{7}-\d(?!\d)/g,
     risk: "high",
     validate: null,
     structuralValidate: structuralValidatePHID_SSS,

@@ -953,7 +953,7 @@ const TrustLinguisticDetector = (() => {
   // extractLowercaseCuedNames). Keep in sync with NATIONALITY_WORDS / NATIONALITY_PHRASES
   // in gazetteer.js — if a word is there it should be here too.
   // NOTE: Ethnic-group identifiers (ilocano, cebuano, kapampangan, waray, etc.) intentionally
-  // excluded — they are detected as ethnic-origin context indicators, not nationalities,
+  // excluded — they are not nationalities and not a context category,
   // and must not silently suppress name detection in unrelated prompts.
   const G_LANG_NAT = new Set([
     // ── Philippines ───────────────────────────────────────────────────────────
@@ -5948,6 +5948,13 @@ const TrustLinguisticDetector = (() => {
       // (b) street / campus head word
       if (words.length >= 2 && STREET_HEAD_WORDS.has(words[words.length - 1].toLowerCase())) {
         drop.add(idx); console.debug(`[PATH_C/G1] Dropped person (street/campus head): "${raw}"`); return;
+      }
+      // (b2) a locality head glued to the next word ("Angeles Cityplease", typed without a
+      //      space before "please"). "City" / "Province" / "Municipality" plus extra letters is
+      //      a place, not a surname. The exact words ("Angeles City") are already handled by the
+      //      place checks, so only a longer word that starts with the head is matched here.
+      if (words.length >= 2 && /^(?:city|province|municipality|municipal)[\p{L}]{2,}$/iu.test(words[words.length - 1])) {
+        drop.add(idx); console.debug(`[PATH_C/G1] Dropped person (locality head glued to next word): "${raw}"`); return;
       }
       // (c) internal function word (not a surname particle)
       if (words.length >= 2 && words.slice(1).some(w => {

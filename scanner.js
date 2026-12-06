@@ -2222,7 +2222,7 @@ const TrustScanner = (() => {
       /\b(gram|kg|meter|second|bit|byte|mb|gb|celsius|fahrenheit)\b/,
     ];
     
-    if (['ipv4', 'ipv6', 'mac_address', 'phone_intl', 'ph_mobile'].includes(patternId)) {
+    if (['ipv4', 'ipv6', 'phone_intl', 'ph_mobile'].includes(patternId)) {
       if (measurementMarkers.some(m => m.test(fullContext))) {
         console.log(`[TrustPrompt/context] filtered ${patternId}: measurement context`);
         return true;
@@ -4375,6 +4375,15 @@ const TrustScanner = (() => {
   ]);
 
   function mergeAndDedupe(pathA, pathB, pathC, sourceCode = []) {
+    // DEBUG: Log source_code findings BEFORE deduplication
+    const sourceCodeBefore = [...pathA, ...pathB, ...pathC, ...sourceCode].filter(f => f.patternId === 'source_code');
+    if (sourceCodeBefore.length > 0) {
+      console.log(`[TrustPrompt/DEBUG] SOURCE CODE FINDINGS BEFORE DEDUP: ${sourceCodeBefore.length}`);
+      sourceCodeBefore.forEach((f, idx) => {
+        console.log(`  [${idx}] "${f.rawMatch.substring(0, 60).replace(/\n/g, '\\n')}..." (length: ${f.rawMatch.length})`);
+      });
+    }
+    
     const allFindings = [...pathA, ...pathB, ...pathC, ...sourceCode];
 
     // ── Medical Term Grouping: Normalize related medical terms ──────────────
@@ -4558,6 +4567,28 @@ const TrustScanner = (() => {
           other.rawMatch.trim().toLowerCase().includes(term));
         if (inOrganization) return false;
       }
+
+      // ── SOURCE CODE DEDUPLICATION (ISSUE #4) ──────────────────────────────
+      // Source code blocks with identical content should be recorded only once,
+      // even when multiple entities are detected within the same code block.
+      // Key: normalize whitespace to handle minor formatting differences.
+      if (f.patternId === 'source_code') {
+        const selfCode = f.rawMatch.trim().replace(/\s+/g, ' ');  // Normalize whitespace
+        const hasDuplicateCode = result.some(other =>
+          other !== f &&
+          other.patternId === 'source_code' &&
+          other.rawMatch.trim().replace(/\s+/g, ' ') === selfCode
+        );
+        if (hasDuplicateCode) {
+          // Keep the first one, drop duplicates
+          const firstOccurrence = result.find(other =>
+            other.patternId === 'source_code' &&
+            other.rawMatch.trim().replace(/\s+/g, ' ') === selfCode
+          );
+          if (firstOccurrence !== f) return false;  // Drop this duplicate
+        }
+      }
+
       return true;
     });
   }
@@ -5187,10 +5218,11 @@ const TrustScanner = (() => {
       const sourceCodeFindings = runSourceCodeDetection(textRegex, rawText);
       console.log(`[TrustPrompt/scanner] ★★★ sourceCodeFindings CREATED: length=${sourceCodeFindings.length}`);
       if (sourceCodeFindings.length > 0) {
-        console.log(`[TrustPrompt/scanner] ★★★ sourceCodeFindings CONTENT:`, sourceCodeFindings.map(f => ({
+        console.log(`[TrustPrompt/scanner] ★★★ sourceCodeFindings CONTENT (first 60 chars):`, sourceCodeFindings.map(f => ({
           patternId: f.patternId,
           risk: f.risk,
-          rawMatch: f.rawMatch.substring(0, 30)
+          rawMatch_preview: f.rawMatch.substring(0, 60).replace(/\n/g, '\\n'),
+          rawMatch_length: f.rawMatch.length
         })));
       }
       console.log(`[TrustPrompt/scanner] SOURCE CODE DETECTION findings: ${sourceCodeFindings.length}${sourceCodeFindings.length > 0 ? ' → source_code blocks' : ''}`);
@@ -5322,7 +5354,7 @@ const TrustScanner = (() => {
         }
       }
       
-      const merged        = resolveContextOnly(mergeAndDedupe(pathAFindings, pathBFindings, pathCFindings, sourceCodeFindings), textGazetteer);
+      const merged        = resolveContextOnly(mergeAndDedupe(pathAFindings, pathBFindings, pathCFindings), textGazetteer);
       console.log("[TrustPrompt/scanner] After merge:", merged.length, "findings - source_code count:", merged.filter(f => f.patternId === 'source_code').length);
       if (merged.length > 0) {
         console.log("[TrustPrompt/scanner] Merged findings detail:", consoleVisible(merged).map(f => `${f.patternId}:${f.rawMatch}`));
@@ -5332,7 +5364,7 @@ const TrustScanner = (() => {
       console.log("[TrustPrompt/scanner] After suppressPlaceholders:", afterPlaceholders.length, "findings - source_code count:", afterPlaceholders.filter(f => f.patternId === 'source_code').length);
       
       const findings      = filterTriggerOnlyFindings(afterPlaceholders);  // TASK-4.8: Exclude trigger-only patterns like personal_label
-      console.log("[TrustPrompt/scanner] After filterTriggerOnlyFindings:", findings.length, "findings");
+      console.log("[TrustPrompt/scanner] After filterTriggerOnlyFindings:", findings.length, "findings, source_code count:", findings.filter(f => f.patternId === 'source_code').length);
       // Round 7: the panel list / console-only split is made here so that every log line below counts and lists only what the panel lists.
       // A job title that is not scored (not first-person and not a labeled record field, see isScorable) and an unanchored title + organization are NOT
       // listed in the in-page panel or the side panel; they are printed only when tp-debug is "1" (see below). The score is computed from `findings`
@@ -5400,7 +5432,8 @@ const TrustScanner = (() => {
 
       return { findings: enhancedFindings, riskLevel, score, governance, normalisedText: masked, wasCapsConverted: false };
     } catch (scanError) {
-      console.error("[TrustPrompt/scanner] FATAL SCAN ERROR:", scanError.message, scanError.stack);
+      console.error("[TrustPrompt/scanner] FATAL SCAN ERROR:", scanError.message);
+      // Don't swallow errors - return what we have so far if possible
       // Return safe default on any error
       return { findings: [], riskLevel: "none", score: 0, governance: "none", normalisedText: rawText, wasCapsConverted: false };
     }

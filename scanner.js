@@ -5266,8 +5266,14 @@ const TrustScanner = (() => {
       
       const findings      = filterTriggerOnlyFindings(afterPlaceholders);  // TASK-4.8: Exclude trigger-only patterns like personal_label
       console.log("[TrustPrompt/scanner] After filterTriggerOnlyFindings:", findings.length, "findings");
-      if (findings.length > 0) {
-        console.log("[TrustPrompt/scanner] Final findings detail before risk scoring:", consoleVisible(findings).map(f => `${f.patternId}:${f.rawMatch}`));
+      // Round 7: the panel list / console-only split is made here so that every log line below counts and lists only what the panel lists.
+      // A job title that is not scored (not first-person and not a labeled record field, see isScorable) and an unanchored title + organization are NOT
+      // listed in the in-page panel or the side panel; they are printed only when tp-debug is "1" (see below). The score is computed from `findings`
+      // and is not touched by this split.
+      const consoleOnly = findings.filter(f => (f.patternId === "nlp_job_title" && !isScorable(f, rawText, findings)) || isUnanchoredTitleOrg(f, rawText, findings));
+      const panelFindings = findings.filter(f => !consoleOnly.includes(f));
+      if (panelFindings.length > 0) {
+        console.log("[TrustPrompt/scanner] Final findings detail before risk scoring:", consoleVisible(panelFindings).map(f => `${f.patternId}:${f.rawMatch}`));
       }
       
       console.log(`[TrustPrompt/scanner] ★★★ ABOUT TO SCORE: findings.length=${findings.length}, source_code count=${findings.filter(f => f.patternId === 'source_code').length}`);
@@ -5275,17 +5281,17 @@ const TrustScanner = (() => {
       console.log(`[TrustPrompt/scanner] ★★★ SCORING RESULT: score=${score}, riskLevel=${riskLevel}`);
 
       // Calculate final category counts from the deduplicated findings array
-      const finalCountA = findings.filter(f => f.origin === 'pathA').length;
-      const finalCountB = findings.filter(f => f.origin === 'pathB').length;
-      const finalCountC = findings.filter(f => f.origin === 'pathC').length;
-      const finalCountSrc = findings.filter(f => f.patternId === 'source_code').length;
+      const finalCountA = panelFindings.filter(f => f.origin === 'pathA').length;
+      const finalCountB = panelFindings.filter(f => f.origin === 'pathB').length;
+      const finalCountC = panelFindings.filter(f => f.origin === 'pathC').length;
+      const finalCountSrc = panelFindings.filter(f => f.patternId === 'source_code').length;
 
       console.log(
         "[TrustPrompt/scanner] FINAL RESULT - risk:", riskLevel, `score:${score}`,
-        `| findings: ${findings.length} (A:${finalCountA} B:${finalCountB} C:${finalCountC} SRC:${finalCountSrc})`
+        `| findings: ${panelFindings.length} (A:${finalCountA} B:${finalCountB} C:${finalCountC} SRC:${finalCountSrc})${_tpDebug ? ` console-only: ${consoleOnly.length}` : ""}`
       );
-      if (findings.length > 0) {
-        console.log("[TrustPrompt/scanner] Findings detail:", consoleVisible(findings).map(f => `${f.patternId}:${f.rawMatch}`).join(", "));
+      if (panelFindings.length > 0) {
+        console.log("[TrustPrompt/scanner] Findings detail:", consoleVisible(panelFindings).map(f => `${f.patternId}:${f.rawMatch}`).join(", "));
       }
 
 
@@ -5297,14 +5303,12 @@ const TrustScanner = (() => {
       // A job title that is not scored (not first-person and not a labeled record field, see isScorable) is NOT listed in the in-page
       // panel or the side panel; it stays in the console with the reason. The score and risk level were computed above and are not
       // touched by this filter.
-      const consoleOnly = findings.filter(f => (f.patternId === "nlp_job_title" && !isScorable(f, rawText, findings)) || isUnanchoredTitleOrg(f, rawText, findings));
-      if (consoleOnly.length > 0) {
+      if (_tpDebug && consoleOnly.length > 0) {
         console.log("[TrustPrompt/scanner] CONSOLE ONLY (not listed in the panel): " + consoleOnly.map(f =>
           f.patternId === "nlp_job_title"
             ? `${f.patternId}:${f.rawMatch} (job title is not first-person, a labeled record field, or linked to a personal name)`
             : `${f.patternId}:${f.rawMatch} (third-person title + organization with no first-person word and no named person)`).join("; "));
       }
-      const panelFindings = findings.filter(f => !consoleOnly.includes(f));
 
       // ── Console / panel parity ────────────────────────────────────────────────────
       // Every Path C finding is either in the returned list or in the console-only list above; if the merge step dropped one, the console says which and why.
@@ -5322,7 +5326,7 @@ const TrustScanner = (() => {
             return `${f.patternId}:${f.rawMatch} (${why})`;
           }).join("; "));
         }
-        console.log("[TrustPrompt/scanner] PANEL LIST: " + panelFindings.length + " finding(s) listed, " + consoleOnly.length + " console-only");
+        console.log("[TrustPrompt/scanner] PANEL LIST: " + panelFindings.length + " finding(s) listed" + (_tpDebug ? ", " + consoleOnly.length + " console-only" : ""));
       }
 
       const enhancedFindings = enhanceFindingsWithCodeContext(panelFindings);

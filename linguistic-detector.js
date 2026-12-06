@@ -881,6 +881,18 @@ const TrustLinguisticDetector = (() => {
   //   (c) initials followed by a surname ("J. P. Rizal-Alonso").
   // The gate is active only when the name dictionary is loaded (NAMES_DICT_AVAILABLE); without it METHOD 4 behaves as before.
   // ═══════════════════════════════════════════════════════════════════════
+  // Round 7: a message verb before the run ("please text X", "ping X", "i will message X", "whatsapp X"); the bare verbs need a lead-in word so that
+  // the noun "text" ("the text Quarterly Review") is not one. The inflected forms ("texted", "messaged", "pinged") are never nouns.
+  const R7_MESSAGE_VERB_BEFORE_RE = /(?:^|[.!?:;,]\s*|\b(?:please|pls|plz|kindly|just|also|then|and|to|can you|could you|would you|will you|should i|shall i|i['’]ll|i will|i should|i need to|i want to|i have to|i must|we['’]ll|we will|we should|let['’]s|let me|remember to|don['’]t forget to)\s+)(?:text|message|msg|ping|dm|whatsapp|viber|sms|notify)\s+$/i;
+  const R7_PLACE_LIST_CUE_RE = /\b(?:cit(?:y|ies)|countr(?:y|ies)|regions?|locations?|destinations?|provinces?|states?|branch(?:es)?|time\s*zones?|drop-?downs?|towns?|territor(?:y|ies))\b/i;
+  const R7_MESSAGE_LEAD_WORDS =new Set(['text', 'message', 'msg', 'ping', 'dm', 'whatsapp', 'viber', 'sms']);
+  const R7_MESSAGED_BEFORE_RE = /\b(?:texted|texting|messaged|messaging|pinged|pinging|dm['’]?ed|dm['’]?ing|whatsapped|vibered|notified|notifying)\s+(?:to\s+)?$/i;
+  // a run after a list / register label ("add to the roster: X", "patient: X", "guest list: X")
+  const R7_RECORD_LABEL_BEFORE_RE = /\b(?:rosters?|registers?|registry|guest\s+list|attendee\s+list|class\s+list|waitlist|wait\s+list|patients?|clients?|customers?|employees?|members?|applicants?|students?|residents?|tenants?|participants?|passengers?|beneficiar(?:y|ies)|enrollee|contact\s+person|full\s+name|name)\s*:\s*$/i;
+  // a run followed by a contact-record label ("X, mobile 0917...", "X, address 9 Molave Rd.", "X - email ...")
+  const R7_CONTACT_LABEL_AFTER_RE = /^\s*[,;:(–—-]\s*(?:mobile|phone|cell(?:phone)?|contact|tel(?:ephone)?|e-?mail|number|no\.|address|residing|resides|lives|living|born|aged?|birthday|dob)\b/i;
+  // a run followed by what a person does ("X pasted this", "X emailed the draft", "X submitted the form")
+  const R7_PERSON_ACTION_AFTER_RE = /^\s+(?:pasted|posted|shared|sent|emailed|messaged|texted|mentioned|reported|requested|confirmed|submitted|uploaded|signed|joined|arrived|lives|lived|needs|wants|prefers|complained|approved|declined|forwarded|attached|wrote|replied|called|asked|said|told)\b/i;
   const G_B_PREP_CUES = true;
   const G_B_BEFORE_CUE_RE = /(?:\b(?:named|called|name\s+is|name['’]s|dear|hi|hello|hey|greetings|this\s+is|it['’]s|it\s+is|i['’]m|i\s+am|call\s+me|attn:?|attention:?|cc:?|bcc:?|from:|to:|attendees:|guests?:|invitees:|roommates?|flatmates?|housemates?|neighbou?rs?|landlords?|landlad(?:y|ies)|tenants?|classmates?|schoolmates?|teammates?|co-?workers?|officemates?|cousins?|in-laws?|regards,?|sincerely,?|thanks,?|cheers,?|(?:mr|mrs|ms|miss|mx|dr|prof|atty|engr|sir|madam)\.?)\s+)$/i;
   const G_B_PREP_CUE_RE = /\b(?:to|for|with|from|by)\s+$/i;
@@ -896,9 +908,14 @@ const TrustLinguisticDetector = (() => {
     // normalizePath_C may have put a period before the capital ("ask. Chidinma Okoro"); it is not a sentence end for this purpose
     const before = text.slice(Math.max(0, start - 50), start).replace(/\.?\s*$/, ' '), after = text.slice(start + candidate.length, start + candidate.length + 40);
     if (G_B_FIRST_WORD_CUES.has(words[0].toLowerCase()) || LEAD_PERSON_VERBS.has(words[0].toLowerCase())) return true;       // the cue word is inside the run
+    // Round 7: a sentence-initial message verb is inside the run ("Whatsapp Arsenia Mabulay"): the rest of the run must be a clean name run
+    if (words.length >= 3 && R7_MESSAGE_LEAD_WORDS.has(words[0].toLowerCase()) && !words.slice(1).some(w => isLexiconOrdinaryWord(w) || isOrdinaryNonNameWord(w) || isPlaceOrOrgWord(w) || RUN_ORG_HEAD_WORDS.has(w.toLowerCase()) || STRONG_ORG_HEAD_WORDS.has(w.toLowerCase()))) return true;
     if (G_B_BEFORE_CUE_RE.test(before) || PERSON_DIRECTED_BEFORE_RE.test(before)) return true;                               // (b) before
     if (G_B_PREP_CUES && G_B_PREP_CUE_RE.test(before)) return true;
     if (G_B_AFTER_CUE_RE.test(after) || /^\s*,\s*(?:an?|the)\s/i.test(after)) return true;                                   // (b) after
+    // Round 7: cues that make an UNKNOWN run a person (no word of it may be an ordinary word, a place, an organization or a job)
+    if ((R7_MESSAGE_VERB_BEFORE_RE.test(before) || R7_MESSAGED_BEFORE_RE.test(before) || R7_RECORD_LABEL_BEFORE_RE.test(before) || R7_CONTACT_LABEL_AFTER_RE.test(after) || R7_PERSON_ACTION_AFTER_RE.test(after)) &&
+        !words.some(w => isLexiconOrdinaryWord(w) || isOrdinaryNonNameWord(w) || isPlaceOrOrgWord(w) || RUN_ORG_HEAD_WORDS.has(w.toLowerCase()) || STRONG_ORG_HEAD_WORDS.has(w.toLowerCase()))) return true;
     return false;
   }
 
@@ -927,6 +944,10 @@ const TrustLinguisticDetector = (() => {
       if (/\p{Lu}[\p{L}\p{M}'’-]*\s+$/u.test(text.slice(Math.max(0, start - 40), start))) { start += items[0].length; items = items.slice(1); }
       if (/^\s+\p{Lu}[\p{L}\p{M}]/u.test(text.slice(m.index + m[1].length, m.index + m[1].length + 3)) && items.length) items = items.slice(0, -1);
       if (items.length < 3) continue;
+      // Round 7: a list inside a place / option context ("a dropdown with A, B and C ... the default city", "branches in A, B and C") is a list of places
+      // unless a person cue is around it (a person-directed verb or a relationship word)
+      { const lctx = text.slice(Math.max(0, m.index - 100), m.index + m[0].length + 100);
+        if (R7_PLACE_LIST_CUE_RE.test(lctx) && !PERSON_DIRECTED_BEFORE_RE.test(text.slice(Math.max(0, m.index - 30), m.index)) && !G_AND_REL_RE.test(lctx) && !G_AND_VERB_RE.test(lctx)) continue; }
       const tagged = items.filter(w => nameHasPersonTag(isolatedNameTags(w)));
       if (tagged.length * 2 <= items.length) continue;   // Group 8b: a STRICT majority of the items must be anchored ("Alpha, Bravo, Charlie and Delta" has 2 of 4)
       for (const w of items) {
@@ -1224,7 +1245,7 @@ const TrustLinguisticDetector = (() => {
     if (!/^\p{Lu}\p{Ll}/u.test(w) || RUN_PARTICLE_WORDS.has(lw)) return false;
     const tg = isolatedNameTags(w);
     if (nameHasPersonTag(tg)) return false;
-    return NON_NAME_WORDS.has(lw) || LEAD_PERSON_VERBS.has(lw) || INTERNAL_FUNCTION_WORDS.has(lw) || NAME_HONORIFIC_TOKENS.has(lw) ||
+    return NON_NAME_WORDS.has(lw) || LEAD_PERSON_VERBS.has(lw) || R7_MESSAGE_LEAD_WORDS.has(lw) || INTERNAL_FUNCTION_WORDS.has(lw) || NAME_HONORIFIC_TOKENS.has(lw) ||
       EXTENSIVE_JOB_TITLES.has(lw) || tg.some(t => COMMON_WORD_TAGS.includes(t) || NAME_CLOSED_TAGS.includes(t));
   }
   // Split a captured run at its splitter tokens; returns [{run, index}] pieces of 2+ tokens, or null when nothing was split.
@@ -6219,7 +6240,7 @@ const TrustLinguisticDetector = (() => {
           if (FILIPINO_AMBIGUOUS_PREFIXES.has(lw) && !nameHasPersonTag(ctx) && !nameHasPersonTag(iso)) { a++; continue; }
           // a leading preposition ("Per Elena Cruz") is stripped when at least two tokens remain ("Per Andersson" is kept)
           if (b - a >= 3 && iso.includes('Preposition') && !nameHasPersonTag(iso)) { a++; continue; }
-          if ((ctx.includes('Verb') || iso.includes('Verb') || LEAD_PERSON_VERBS.has(lw)) && !nameHasPersonTag(ctx) && !nameHasPersonTag(iso)) {
+          if ((ctx.includes('Verb') || iso.includes('Verb') || LEAD_PERSON_VERBS.has(lw) || (b - a >= 3 && R7_MESSAGE_LEAD_WORDS.has(lw))) && !nameHasPersonTag(ctx) && !nameHasPersonTag(iso)) {
             // "Hope Santiago will review it": the name is a subject (a verb follows it), so the first word is not an imperative
             const ti = terms.findIndex(x => x.text === toks[0].w);
             const nt = ti >= 0 ? terms[ti + toks.length] : null;
@@ -6903,10 +6924,10 @@ const TrustLinguisticDetector = (() => {
   const G_PLACEHOLDER_ONLY = new Set(['example', 'sample', 'test', 'abc', 'xyz', 'demo', 'dummy', 'foo', 'bar', 'lorem', 'ipsum', 'acme', 'placeholder']);
   const G_PLACE_LEAD = new Set(['fort', 'camp', 'mount', 'mt', 'lake']);
   // Round 5 (item 7): "page" (portfolio page, title page) and "vendor" are not jobs
-  const G_NOT_JOB = new Set(['starter', 'associates', 'factor', 'page', 'pages', 'vendor', 'vendors', 'first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh', 'eighth', 'ninth', 'tenth', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten']);   // Round 6: ordinal and number words are never jobs on their own
+  const G_NOT_JOB = new Set(['starter', 'router', 'routers', 'associates', 'factor', 'page', 'pages', 'vendor', 'vendors', 'first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh', 'eighth', 'ninth', 'tenth', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten']);   // Round 6: ordinal and number words are never jobs on their own
   // 'breaker': an electrical device ("the main breaker", "circuit breaker"). It is never taken as a job from a statement about people (applyJobLow);
   // a cue of its own ("works as a breaker") still makes it one through the normal gate.
-  const G_NOT_JOB_STATEMENT = new Set(['starter', 'associates', 'factor', 'breaker', 'page', 'pages', 'vendor', 'vendors', 'first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh', 'eighth', 'ninth', 'tenth', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten']);
+  const G_NOT_JOB_STATEMENT = new Set(['starter', 'router', 'routers', 'associates', 'factor', 'breaker', 'page', 'pages', 'vendor', 'vendors', 'first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh', 'eighth', 'ninth', 'tenth', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten']);
   // a title right after a modal / "to" is a verb ("will pilot a new program", "to guard the gate"), not a job
   const G_MODAL_BEFORE_RE = /\b(?:will|would|can|could|may|might|must|shall|should|to|not|never|also|just|then)\s+$/i;
   function jobAfterModal(text, s) { return G_MODAL_BEFORE_RE.test(text.slice(Math.max(0, s - 14), s)); }
@@ -7449,6 +7470,9 @@ const TrustLinguisticDetector = (() => {
     /\b(?=[A-Za-z0-9_-]*\d)(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]{32,}\b/, // long mixed token
   ];
 
+  const R7_BUSINESS_TAILS = new Set(['corner', 'cafe', 'café', 'bakery', 'bistro', 'diner', 'grill', 'garden', 'gardens', 'place', 'shop', 'store', 'kitchen', 'eatery', 'canteen', 'carinderia', 'salon', 'boutique', 'pizzeria', 'pharmacy', 'lounge', 'tavern', 'restaurant', 'barbershop', 'laundromat', 'bookstore', 'courier', 'couriers', 'express', 'logistics', 'cargo', 'trucking', 'movers', 'hardware', 'mart', 'market', 'bar', 'pub', 'studio', 'spa']);
+  const R7_PERSON_CUE_BEFORE_RE = /\b(?:mr|mrs|ms|miss|mx|dr|prof|atty|engr|sir|madam|dear|hi|hello|hey|my\s+name\s+is|name\s+is|i['’]m|i\s+am|this\s+is|call\s+me)\.?\s+$/i;
+  const R7_SENIORITY_WORDS = new Set(['senior', 'junior', 'lead', 'chief', 'head', 'assistant', 'associate', 'acting', 'former', 'new', 'part', 'full', 'general', 'deputy', 'executive', 'regional', 'district', 'sales', 'customer', 'delivery']);
   function obEsc(s) { return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
   function obOccurrences(text, raw) {
     const out = [], low = text.toLowerCase(), r = String(raw || '').toLowerCase();
@@ -7582,6 +7606,8 @@ const TrustLinguisticDetector = (() => {
           const allStarts = occs.length > 0 && occs.every(([a, , w]) => w === w.toLowerCase() || r5SentenceStart(text, a));
           if (occs.length && !occs.some(([a, b]) => r5NameCueAt(text, a, b)) && ((lowerSeen && allStarts) || (!nameWord && capStart && allStarts && isLexiconOrdinaryWord(raw)))) { g2Log('common_noun_not_name', f); continue; }
         }
+        // Round 7: a run that ends in a business word ("Jasmine Corner", "Rosal Kitchen") is a business name, not a person, unless a person cue stands right before it
+        if (toks.length >= 2 && R7_BUSINESS_TAILS.has(obTok(toks[toks.length - 1])) && obAllOcc(text, f, (s, e) => !R7_PERSON_CUE_BEFORE_RE.test(text.slice(Math.max(0, s - 40), s)))) { g2Log('business_name_not_person', f); continue; }
         // item 4
         const sw = toks.map(t => obTok(t));
         if (sw.every(t => OB_SOFTWARE_ALWAYS.has(t) || (OB_SOFTWARE_AMBIGUOUS.has(t) && progCtx)) && sw.some(t => OB_SOFTWARE_ALWAYS.has(t) || OB_SOFTWARE_AMBIGUOUS.has(t))) continue;
@@ -7606,6 +7632,15 @@ const TrustLinguisticDetector = (() => {
           continue;
         }
       }
+      // Round 7: a job word that ends a business name ("Phoenix Courier") is never a job: every occurrence is Title Case, mid-sentence, right after a Title-Case word
+      // that is a place or an unknown word (not an honorific, a job or a seniority word, not a dictionary name)
+      if (id === OB_TYPE.J && !/\s/.test(raw) && R7_BUSINESS_TAILS.has(obTok(raw)) && obAllOcc(text, f, (s, e) => {
+        if (!/^\p{Lu}/u.test(text.slice(s, e)) || r5SentenceStart(text, s)) return false;
+        const pm = /(?<![\p{L}\p{M}'’-])(\p{Lu}[\p{L}\p{M}'’-]*)\s+$/u.exec(text.slice(Math.max(0, s - 40), s)); if (!pm) return false;
+        const pw = pm[1], lp = pw.toLowerCase();
+        if (EXTENSIVE_JOB_TITLES.has(lp) || R7_SENIORITY_WORDS.has(lp) || NAME_HONORIFIC_TOKENS.has(lp) || NON_NAME_WORDS.has(lp)) return false;
+        return isKnownPlaceWord(pw) || !(isKnownNameWord(pw) || nameHasPersonTag(isolatedNameTags(pw)));
+      })) { g2Log('job_ends_business_name', f); continue; }
       if (id === OB_TYPE.O) {
         const toks = raw.split(/\s+/), lastLow = obTok(toks[toks.length - 1]);
         // item 8
@@ -8532,6 +8567,9 @@ const TrustLinguisticDetector = (() => {
           // Filter: Reject known organizations and AI models
           const knownOrganizations = new Set(['azure', 'google', 'amazon', 'microsoft', 'apple', 'claude', 'gpt', 'gemini', 'bard']);
           if (knownOrganizations.has(name.toLowerCase())) continue;
+          // Round 7: "a dropdown with Savannah, Phoenix and Paris ... the default city": the first item of a list inside a place / option context is not addressed
+          if ((patternObj.name === 'preposition' || patternObj.name === 'from_context') && /^\s*(?:,\s*\p{Lu}|(?:and|or|&)\s+\p{Lu})/u.test(textNLP.slice(match.index + match[0].length, match.index + match[0].length + 12)) &&
+              R7_PLACE_LIST_CUE_RE.test(textNLP.slice(Math.max(0, match.index - 100), match.index + match[0].length + 100)) && !G_AND_REL_RE.test(textNLP.slice(Math.max(0, match.index - 100), match.index)) && !G_AND_VERB_RE.test(textNLP.slice(Math.max(0, match.index - 40), match.index))) continue;
           // Round 5: after a relationship word the Title-Case word is a name unless it is evidently an ordinary word ("the tenant Agreement")
           if (patternObj.name === 'relationship' && (EXTENSIVE_JOB_TITLES.has(name.toLowerCase()) || isPlaceOrOrgWord(name) || !r5LooksLikeName(name))) continue;
 

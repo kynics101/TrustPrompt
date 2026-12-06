@@ -149,7 +149,6 @@ const TrustUI = (() => {
     trigger_location:    "Trigger phrase matched a location.\nWhy it matters: specific locations can reveal where you live or work.\nRule: Personal information when specific (RA 10173).\nCategory: Location Data.",
     location_field:      "A labeled Location field names a place.\nWhy it matters: a place name alone does not identify a person, but it can add to other details about where someone lives or works.\nRule: Shown for awareness only. Not scored.\nCategory: Location Data.",
     trigger_health:      "Trigger phrase matched a health condition.\nWhy it matters: health details can be sensitive when tied to a person.\nRule: Health information, a sensitive category (RA 10173).\nCategory: Health Information.",
-    trigger_employer:    "Trigger phrase matched an employer or workplace.\nWhy it matters: employer details can help identify you when combined with other information.\nRule: Personal information (RA 10173).\nCategory: Occupational Data.",
     trigger_financial:   "Trigger phrase matched financial information.\nWhy it matters: money details can matter when tied to a person.\nRule: Financial context (not a listed sensitive category in RA 10173).\nCategory: Financial Information.",
     trigger_age:         "Trigger phrase matched an age.\nWhy it matters: age is a small detail, but it helps identify you when combined with others.\nRule: Sensitive personal information (RA 10173, Sec. 3(l)(1)).\nCategory: Personal Identifier.",
     trigger_dob:         "Trigger phrase matched a date of birth.\nWhy it matters: a birth date is commonly used to verify identity.\nRule: Personal information (RA 10173).\nCategory: Personal Identifier.",
@@ -343,12 +342,12 @@ const TrustUI = (() => {
 
   function buildFindingCard(f, tier) {
     const pc       = PANEL_COLORS();
-    // ── Context indicators (financial / medical / nationality-ethnic origin) ──
+    // ── Context indicators (financial / medical / nationality) ──
     // These carry NO independent risk score. They only matter when the
     // Sensitive-Context Co-occurrence governance rule fires (a scored personal
     // entity is also present). We render them with a distinct blue
     // category-specific badge ("Context: Health", "Context: Financial",
-    // "Context: Ethnic Origin") instead of the yellow LOW badge so the user
+    // "Context: Nationality") instead of the yellow LOW badge so the user
     // understands they have no individual bearing on the risk level.
     const contextTag = CONTEXT_INDICATOR_LABELS[f.patternId];  // undefined if not a context indicator
     const isContextIndicator = Boolean(contextTag);
@@ -599,7 +598,7 @@ const TrustUI = (() => {
         <span style="color:#ef4444;">●</span> High — Cards, IDs, Keys, or accumulated data types present<br>
         <span style="color:#f97316;">●</span> Moderate — Email, phone, address, or date of birth<br>
         <span style="color:#eab308;">●</span> Low — Limited details, such as name or age/ labels<br>
-        <span style="color:#3b82f6;">●</span> Context (Health / Financial / Ethnic Origin) — Not risky on their own, but they raise your risk level when shared with your personal info<br>
+        <span style="color:#3b82f6;">●</span> Context (Health / Financial / Nationality) — Not risky on their own, but they raise your risk level when shared with your personal info<br>
         <span style="color:#22c55e;">●</span> No Detected Privacy Risk present - No supported sensitive data found
       </div>`;
     footer.appendChild(legend);

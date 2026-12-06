@@ -131,18 +131,22 @@ const TrustGazetteer = (() => {
     "savings account", "credit score",
     "credit rating", "credit limit", "net worth", "take-home pay", "net pay",
     "gross pay", "monthly income", "annual income", "monthly salary",
+    "monthly payment", "monthly payments",
     "outstanding balance", "loan balance", "debt-to-income ratio", "tax refund",
+    // "unpaid" counts only with a money noun ("his unpaid internship" is not financial).
+    "unpaid debt", "unpaid bill", "unpaid bills", "unpaid balance", "unpaid loan",
+    "unpaid salary", "unpaid wages", "unpaid rent", "unpaid fees", "unpaid dues",
     "13th month pay", "loan amortization",
     // Single words with general use. Each needs a personal or amount cue.
     "credit", "wages", "bills", "rent", "savings", "taxes", "expenses",
     "afford", "retirement", "pension", "bonus", "overtime", "mortgage",
-    "unpaid", "bankrupt", "installment", "instalment",
+    "bankrupt", "installment", "instalment", "payment", "payments",
   ];
   // Single words from PERSONAL_FINANCIAL_TERMS that need a personal or amount cue.
   const AMBIGUOUS_FINANCIAL_SOFT = new Set([
     "credit", "wages", "bills", "rent", "savings", "taxes", "expenses",
     "afford", "retirement", "pension", "bonus", "overtime", "mortgage",
-    "unpaid", "bankrupt", "installment", "instalment",
+    "bankrupt", "installment", "instalment", "payment", "payments",
   ]);
   // Builds the financial lists from the allowlist. HARD entries are removed.
   function loadFinancialLists() {
@@ -242,7 +246,9 @@ const TrustGazetteer = (() => {
     // clinical lexicon: it has "dialysis" and "tuberculosis" but not these).
     // Like every medical term they only surface with a personal/medical cue
     // (see analyzeTermContext) and carry no score on their own.
-    "diagnosed", "diagnose", "pregnant", "pregnancy", "prenatal", "covid",
+    // "diagnosed" and "diagnose" are anchor markers, not conditions, so they are
+    // left out of the term list. The medical anchor handles "diagnosed with [condition]".
+    "pregnant", "pregnancy", "prenatal", "covid",
     "tumor", "tumour", "biopsy", "therapy", "physical therapy", "radiotherapy",
     "vaccination", "prescription", "infection", "disability", "transplant",
     "injection", "illness", "disease", "symptom", "symptoms", "hospitalized",
@@ -525,8 +531,8 @@ const TrustGazetteer = (() => {
     "mestizo", "mestiza",          // mixed-heritage Filipino
     // NOTE: PH ethno-regional identifiers (ilocano, cebuano, kapampangan, waray, etc.)
     // have been removed from this list. They are ethnic-group names, not nationalities.
-    // They are detected as ethnic-origin context indicators via the gazetteer ethnic path,
-    // not as nationality disclosures.
+    // They are not a context category: only nationality, medical and financial terms take part
+    // in the Sensitive-Context Co-occurrence Rule.
     //
     // NOTE: Religion terms (muslim, christian, catholic, etc.) have been removed here.
     // They are handled exclusively by the RELIGION_TERMS / RELIGION_GAZETTEER_TERMS path
@@ -548,7 +554,6 @@ const TrustGazetteer = (() => {
     // Descriptions of foreign nationals
     "taga-ibang bansa",            // Tagalog: "from another country"
     "mainland chinese",            // distinguishes PRC from HK/TW
-    "chinese national",
     "hong konger",                 // spaced variant of "hongkonger"
     "hong kong",
     "south african",
@@ -651,12 +656,6 @@ const TrustGazetteer = (() => {
     { phrase: "i am diagnosed",       category: "health",       risk: "low" },
     { phrase: "i suffer from",        category: "health",       risk: "low" },
     { phrase: "my condition is",      category: "health",       risk: "low" },
-    // Occupation / employer
-    { phrase: "i work at",            category: "employer",     risk: "low"    },
-    { phrase: "i work for",           category: "employer",     risk: "low"    },
-    { phrase: "my employer is",       category: "employer",     risk: "low"    },
-    { phrase: "i am employed at",     category: "employer",     risk: "low"    },
-    { phrase: "my company is",        category: "employer",     risk: "low"    },
     // Religion / belief
     { phrase: "i am a",               category: "religion",     risk: "low",   requireGazetteer: "religion" },
     { phrase: "i believe in",         category: "religion",     risk: "low",   requireGazetteer: "religion" },
@@ -708,7 +707,7 @@ const TrustGazetteer = (() => {
   // NATIONALITY_PHRASES. The religion trigger ("i am a", "i believe in") and the
   // religion grammar check match against this subset only, so a nationality
   // such as "Filipino" is no longer reported as a religion. Nationality terms
-  // still surface through the B1 gazetteer scan as ethnic-origin context.
+  // still surface through the B1 gazetteer scan as nationality context.
   // Shared religion vocabulary (terms-identity.js), also used by the normalizer
   // and the linguistic detector so all three agree on what counts as a religion term.
   const RELIGION_TERMS = TrustIdentityTerms.RELIGION_TERMS;
@@ -955,7 +954,11 @@ const TrustGazetteer = (() => {
   // 0.80 allowed "tuberculosis" (12 chars) to match "epituberculosis" (15 chars) = different diseases!
   // 0.90 requires high similarity but still catches common typos like "menstration" → "menstruation"
   // Combined with length-ratio validation (min 85%), this prevents 25% length differences
-  const FUZZY_THRESHOLD = 0.90; // ≥ 0.90 similarity required for medical and nationality terms
+  const FUZZY_THRESHOLD = 0.90; // ≥ 0.90 similarity required for nationality and financial terms (and trigger phrases)
+  // Medical terms use a lower bar so one-letter misspellings of longer conditions are caught
+  // ("asthama" → "asthma" = 0.857, "diabetis" → "diabetes" = 0.875). At 0.80, "strike" matches "stroke" (0.833),
+  // so 0.85 is the lowest value tested that avoids that false positive.
+  const MEDICAL_FUZZY_THRESHOLD = 0.85;
 
   // Gazetteer categories that get typo-tolerant (fuzzy) matching in runGazetteerScan().
   // Other categories stay exact-match only. Financial covers only the personal
@@ -1442,7 +1445,7 @@ const TrustGazetteer = (() => {
         return false;  // Safe: financial term is a research topic or inside a declared-hypothetical example
       }
 
-      const procedural = /\b(how\s+(?:do|to|can|should)|declare|file|compute|calculate|report|register|what\s+(?:is|are)|explain)\b/.test(sentenceLocal);
+      const procedural = /\b(how\s+(?:do|to|can|should)|declare|file|compute|calculate|report|register|what\s+(?:is|are)|explain(?!\s+to\b))\b/.test(sentenceLocal);
       // A monetary amount needs a currency marker or a grouped figure. A bare run
       // of digits is not money ("invoice number 4521", "error 500", "account
       // 12345678"), so it must not unlock an otherwise ambiguous term.
@@ -1471,7 +1474,10 @@ const TrustGazetteer = (() => {
         // ownership (my/our/mine) or a first-person ownership verb (I have / we own).
         // The cue must govern the term: the possessive or ownership verb sits within two words before it.
         // A clause-wide match let "our family dinners are ... arguments about taxes" count "our" as the writer's.
-        const personalCue = /\b(?:my|our|mine)\s+(?:[\p{L}'’-]+\s+){0,2}$/u.test(nearContextLower) ||
+        // Third-person possessive (his/her) directly before the term ties it to a
+        // specific person ("explain why his salary adjustment was delayed"). Rule 2
+        // still needs a personal identifier in the same sentence before it escalates.
+        const personalCue = /\b(?:my|our|mine|his|her)\s+(?:[\p{L}'’-]+\s+){0,2}$/u.test(nearContextLower) ||
                             /\b(?:i|we)(?:['’]ve|['’]m)?\s+(?:have|has|had|own|owns|owned|hold|holds|bought|sold|invested|paid|pay|owe|owed|lost|got|keep|kept|received|earn(?:ed)?|declared|filed)\s+(?:[\p{L}'’-]+\s+){0,2}$/u.test(nearContextLower) ||
                             // First-person eligibility or application ("Can I apply for a salary loan?").
                             /\b(?:i|we)\s+(?:(?:can|could|may|might|would|will|should)\s+)?(?:apply|applied|applying|qualify|qualified|borrow|borrowed|avail|availed)\s+(?:(?:for|from|under|with)\s+)?(?:[\p{L}'’-]+\s+){0,2}$/u.test(nearContextLower);
@@ -1480,7 +1486,11 @@ const TrustGazetteer = (() => {
         // turn other financial words into context indicators.
         const bankStatementCue = /^bank statements?$/.test(matchedTerm) &&
           /\b(?:i(?:['’]m|\s+am)?|we(?:['’]re|\s+are)?)\s+(?:reviewing|checking|reconciling|disputing|reviewed|checked|reconciled|disputed)\s+(?:[\p{L}'’-]+\s+){0,2}$/u.test(nearContextLower);
-        if (!personalCue && !bankStatementCue && !hasAmountNearby) {
+        // Post-term cue for financial terms: "taxes I owe", "taxes that we pay".
+        // The first-person verb follows the term, so the before-term cues cannot see it.
+        const postTermCue = category === "financial" &&
+          /^\s+(?:[\p{L}'’-]+\s+){0,2}?\b(?:i|we)\s+(?:owe|owed|pay|paid|have|had|earn|earned)\b/u.test(contextAfterLower);
+        if (!personalCue && !bankStatementCue && !postTermCue && !hasAmountNearby) {
           return false;  // Safe: general-word usage, no personal/monetary cue
         }
       }
@@ -1508,6 +1518,15 @@ const TrustGazetteer = (() => {
       if ((matchedMed === "diagnosed" || matchedMed === "diagnose") &&
           /^\s+(?:with|as|for|of)\b/.test(contextAfterLower)) {
         return false;
+      }
+
+      // Approved Medical Anchor forms in the same clause ("I take medication for
+      // asthma", "I have ...", "I was diagnosed with ...") make the term a personal
+      // health disclosure. Adjacency is not checked here; the anchor rule still
+      // decides escalation. Vetoes (negation, questions, hypotheticals) still apply.
+      if (typeof ContextAttribution !== "undefined" && ContextAttribution.hasMedicalAnchorBefore &&
+          ContextAttribution.hasMedicalAnchorBefore(nearContextLower)) {
+        return true;
       }
 
       const HEALTH_SUBJECT = /\b(?:i|we|he|she|they|mom|mommy|mother|mama|dad|daddy|father|papa|son|daughter|wife|husband|brother|sister|baby|child|kid|friend|grandmother|grandfather|grandma|grandpa|lola|lolo|aunt|uncle|patient)\b/;
@@ -1570,8 +1589,10 @@ const TrustGazetteer = (() => {
     //     attribution of the medical term that follows. Surfacing the term is a
     //     zero-score context flag; escalation is still gated by governance
     //     Rule 2 (anchor / scored entity + contextual exclusion filter).
+    // An article or qualifier may sit between the verb and the term ("diagnosed
+    // with an allergy", "suffers from a chronic illness").
     if (category === "medical" &&
-        (/\b(?:diagnosed\s+(?:with|as)|diagnosis\s+of|suffer(?:s|ed|ing)?\s+from|treated\s+for)\s*$/.test(nearContextLower) ||
+        (/\b(?:diagnosed\s+(?:with|as)|diagnosis\s+of|suffer(?:s|ed|ing)?\s+from|treated\s+for)\s+(?:(?:an?|the|some|severe|mild|chronic|acute|bad|serious)\s+){0,2}$/.test(nearContextLower) ||
          (typeof TrustAttribution !== "undefined" && TrustAttribution.hasMedicalAttribution(nearContextLower)))) {
       return true;  // Risky: personal diagnosis / living-with attribution
     }
@@ -1988,6 +2009,9 @@ const TrustGazetteer = (() => {
     // Accepted medical matches with their spans. Same longest-match rule as
     // financial: "cancer" is dropped when every occurrence is inside "breast cancer".
     const medicalSpans = [];
+    // Accepted nationality matches with their spans. Same longest-match rule:
+    // "chinese" is dropped when every occurrence is inside "mainland chinese".
+    const nationalitySpans = [];
     const contextCandidates = new Map();  // safe-context candidates (see rememberContextCandidate)
 
     for (const [category, terms] of Object.entries(GAZETTEER)) {
@@ -2014,11 +2038,12 @@ const TrustGazetteer = (() => {
           const isRiskyContext = analyzeTermContext(text, match.index, match[0].length, category);
           
           if (!isRiskyContext) {
-            // A financial term that fails its personal cue is dropped, not kept as
-            // a safe-context candidate. Candidates are re-reported when a name
-            // shares the sentence, which let a corporate phrase such as "dividend
-            // policy" become a Rule 2 financial indicator.
-            if (category !== "financial") {
+            // Unambiguous personal financial terms ("loan", "salary", "debt") that
+            // fail the cue are kept as candidates. They are reported only when a
+            // Rule 2 identifier shares the sentence. Ambiguous words ("taxes",
+            // "payment") stay dropped, so a corporate phrase such as "dividend
+            // policy" cannot become a Rule 2 financial indicator.
+            if (category !== "financial" || !AMBIGUOUS_FINANCIAL_SOFT.has(match[0].toLowerCase())) {
               rememberContextCandidate(contextCandidates, category, match[0], match[0], match.index, match.index + match[0].length, "exact");
             }
             // Context analysis indicates this is safe/educational, skip it
@@ -2038,6 +2063,9 @@ const TrustGazetteer = (() => {
           }
           if (category === "medical") {
             medicalSpans.push({ key: dedupeKey, start: match.index, end: match.index + match[0].length });
+          }
+          if (category === "nationality") {
+            nationalitySpans.push({ key: dedupeKey, start: match.index, end: match.index + match[0].length });
           }
           
           if (!seen.has(dedupeKey)) {
@@ -2066,8 +2094,9 @@ const TrustGazetteer = (() => {
         //
         // Applies to FUZZY_CATEGORIES: medical (e.g. "menstration") and
         // nationality (e.g. "Indonesan" → "indonesian").
-        if (FUZZY_CATEGORIES.has(category) && text.length >= FUZZY_MATCH_LENGTH_THRESHOLD) {
-          const fuzzyMatches = fuzzyMatchMedicalTerm(text, term, FUZZY_THRESHOLD);
+        if (FUZZY_CATEGORIES.has(category)) {
+          const categoryThreshold = category === "medical" ? MEDICAL_FUZZY_THRESHOLD : FUZZY_THRESHOLD;
+          const fuzzyMatches = fuzzyMatchMedicalTerm(text, term, categoryThreshold);
           
           for (const fuzzyMatch of fuzzyMatches) {
             // Skip if this exact text already found via exact match
@@ -2083,7 +2112,7 @@ const TrustGazetteer = (() => {
             }
             
             // Only report fuzzy matches if similarity is good but not perfect (>= threshold, < 1.0)
-            if (fuzzyMatch.similarity < 1.0 && fuzzyMatch.similarity >= FUZZY_THRESHOLD) {
+            if (fuzzyMatch.similarity < 1.0 && fuzzyMatch.similarity >= categoryThreshold) {
               // Analyze context before flagging as PII
               // For fuzzy matches, find the character position in the original text
               let charIndex = 0;
@@ -2163,6 +2192,9 @@ const TrustGazetteer = (() => {
       if (cand.category === "medical") {
         for (const sp of cand.spans) medicalSpans.push({ key: key, start: sp.start, end: sp.end });
       }
+      if (cand.category === "nationality") {
+        for (const sp of cand.spans) nationalitySpans.push({ key: key, start: sp.start, end: sp.end });
+      }
       const meta = CATEGORY_META[cand.category] || { label: cand.category, sanitize: () => "[REDACTED]" };
       const display = cand.category === "medical" ? normalizeMedicalTerm(cand.canonical) : cand.canonical;
       findings.push({
@@ -2188,6 +2220,14 @@ const TrustGazetteer = (() => {
     if (containedMedical.size > 0) {
       findings = findings.filter(f => !(f.patternId === "gazetteer_medical" &&
         containedMedical.has("medical:" + String(f.originalMatch).toLowerCase())));
+    }
+
+    // Longest-match wins for nationality terms: "mainland chinese" is reported
+    // alone, and "chinese" is dropped when all of its occurrences lie inside it.
+    const containedNationality = termKeysContainedInLongerSpan(nationalitySpans);
+    if (containedNationality.size > 0) {
+      findings = findings.filter(f => !(f.patternId === "gazetteer_nationality" &&
+        containedNationality.has("nationality:" + String(f.originalMatch).toLowerCase())));
     }
 
     // Longest-match wins for financial terms: "debt-to-income ratio" should be one

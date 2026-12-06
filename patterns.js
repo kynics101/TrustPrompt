@@ -2637,10 +2637,37 @@ const TRUSTPROMPT_PATTERNS = [
     id: "height_mention",
     label: "Height Mention",
     reason: "Height is personal physical characteristic information under RA 10173. Only captured in ID/document contexts.",
-    regex: /\b(?:(?:height|taas|tall|high)\s*(?:is|:)?\s*)?(?:(\d{1,2})\s*(?:feet|ft|')\s*(\d{1,2})?\s*(?:inches?|in|")?|(\d{1,3}(?:\.\d{1,2})?)\s*(?:cm|centimeters?|m|meters?))\s*(?:tall|high)?\b/gi,
+    // ★ PRECISE REGEX: Only capture the actual measurement, not the descriptive prefix
+    // Should match ONLY: "168 cm", "5'10\"", "70 kg", etc.
+    // Should NOT match: "my height is", "weight:", "height"
+    // The contextFilter will determine if this measurement is personal or object-related
+    // ★ FIXED: Only match HEIGHT units (cm, m, feet, inches), NOT weight units (kg, lbs)
+    regex: /(?:(?:my|his|her|their)\s+)?(?:height|taas)?\s*(?:is|:)?\s*(?:(\d{1,3}(?:\.\d{1,2})?)\s*(?:cm|centimeters?|m(?!\b)|meters?)|(\d{1,2})\s*(?:feet|ft|')\s*(\d{1,2})?\s*(?:inches?|in|\")?)|(?:i\s+(?:am|'m)\s+)?(\d{1,3}(?:\.\d{1,2})?)\s*(?:cm|centimeters?|m(?!\b)|meters?)/gi,
     risk: "low",
     validate: null,
     sanitize: (_m) => "[HEIGHT REDACTED]",
+    // ★ POST-PROCESS: Extract only the measurement number + unit, discard prefix
+    // So "my height is 168 cm" becomes just "168 cm"
+    // So "I am 5'10\" tall" becomes just "5'10\""
+    postProcess: (finding) => {
+      let match = finding.rawMatch;
+      // Remove any preceding non-numeric text (my, his, her, height, is, :, etc.)
+      // Keep only: number + unit combinations
+      
+      // Pattern 1: "X.XX cm/m/meters" (height units only)
+      let extracted = match.match(/(\d+(?:\.\d+)?)\s*(?:cm|centimeters?|m(?!\b)|meters?)/i);
+      if (extracted) {
+        match = extracted[0].trim();
+      }
+      
+      // Pattern 2: "X'Y\"" (feet-inches format)
+      extracted = match.match(/(\d+)\s*(?:feet|ft|')\s*(\d+)?\s*(?:inches?|in|")?/i);
+      if (extracted) {
+        match = extracted[0].trim();
+      }
+      
+      return { ...finding, rawMatch: match };
+    },
     // CRITICAL: Only match height in ID/personal document contexts
     // Do NOT match height in furniture, room dimensions, or general measurements
     contextFilter: function(rawMatch, fullText, matchIndex) {
@@ -2656,57 +2683,96 @@ const TRUSTPROMPT_PATTERNS = [
       // ★ IMPORTANT: Include rawMatch in fullContext so patterns can find "cm", "height", etc.
       const fullContext = beforeText + " " + rawMatch.toLowerCase() + " " + afterText;
       
-      // Personal Attribute Context - ALLOW these (direct statements about self)
-      const personalAttributeMarkers = [
-        /\b(i\s+am|i\s*'?m|my|me)\s+.*?(?:height|tall|cm|m|feet|ft|inches?)\b/i,
-        /\b(height|tall)\s+(?:is|:)?\s*(?:my|mine|i|me)\b/i,
-        /\b(my|i\s+am|i\s*'?m)\s+.*?\b(?:cm|m|feet|ft|inches?|tall)\b/i,
-        // Person profile context: Name at start, then characteristics
-        /^[A-Z][a-z]+\s+[A-Z][a-z]+.*?(?:height|tall|cm|m|feet|ft|inches?)\b/i,
-        // Person data in breach/profile context - with specific job titles
-        /\b(name|age|weight|job|position|religion|faith|salary|loan|email|phone|engineer|director|manager|supervisor|doctor|nurse|teacher|driver)\b.*?(?:height|tall|cm|m|feet|ft|inches?)\b/i,
-        /(?:height|tall|cm|m|feet|ft|inches?).*?\b(weight|age|name|job|position|religion|faith|salary|loan|email|phone|engineer|director|manager|supervisor|doctor|nurse|teacher|driver)\b/i,
-        // Breach/profile with multiple personal attributes: height + weight + job + email pattern
-        /(?:height|tall|cm|m|feet|ft|inches?)\s+.*?(?:weight|weighs?|kg|g|lbs?|pounds?)\s+.*?\b(engineer|director|manager|job|position|email|religion|faith|phone|salary)\b/i,
-        /\b(engineer|director|manager|supervisor|doctor|nurse|teacher|driver)\b.*?(?:height|tall|cm|m|feet|ft|inches?)\b/i,
+      // ★ Suppress aspirational/goal heights (not actual PII)
+      // Build broader context including full before text
+      const broadContext = beforeText + " " + rawMatch.toLowerCase() + " " + afterText;
+      
+      const targetHeightIndicators = [
+        // Simple: "target X cm" or "goal X cm"
+        /\b(?:target|goal|aim|desired)\s+(?:is\s+)?(?:to\s+)?(?:be|reach|grow)?\s*(?:\d+(?:\.\d+)?)\s*(?:cm|m|feet|ft|inches?|in)/i,
+        // "X cm by [date]" indicates future/goal
+        /(?:\d+(?:\.\d+)?)\s*(?:cm|m|feet|ft|inches?|in)\s+by\s+(?:december|january|february|march|april|may|june|july|august|september|october|november|end|year|spring|summer|fall|winter|next|this)\b/i,
+        // "want to reach/be X cm tall"
+        /\b(?:want|wish|try|hope|hoping|aiming)\s+(?:to\s+)?(?:be|reach|grow|become|reach).*?(?:\d+(?:\.\d+)?)\s*(?:cm|m|feet|ft|inches?|in)/i,
+        // "target/goal/aim" appears anywhere before the measurement
+        /\b(?:target|goal|aim|desired|want|wish|hope)\b.*?(?:cm|m|feet|ft|inches?|in)/i,
       ];
-      
-      // Objects/Items that measurements apply to - SUPPRESS these
-      // These are explicit markers that the measurement is of an object, not a person
-      const objectSubjectMarkers = [
-        /\b(ceiling|shelf|furniture|table|chair|door|wall|room|building|frame)\s+(?:is|has)?\s+.*?(?:\d+(?:\.\d+)?)\s*(?:cm|m|feet|ft|inches?)\b/i,
-        /(?:\d+(?:\.\d+)?)\s*(?:cm|m|feet|ft|inches?)\s+(?:ceiling|shelf|furniture|table|room|building|high|tall|dimension)\b/i,
-      ];
-      
-      // ID/Personal Document Context - ALLOW these
-      const idContextMarkers = [
-        /\b(id|driver.?s?.*license|passport|identification|document|form|medical|health|record|profile)\b/i,
-        /\b(height|weight|physical.*characteristic|personal.*information|biometric)\b/i,
-      ];
-      
-      // Non-ID Contexts - SUPPRESS these (these are NOT personal information)
-      const nonIdContextMarkers = [
-        // Furniture/Building Dimensions (explicit non-person context)
-        /\b(ceiling|shelf|furniture|table|chair|desk|cabinet|door|window|room|building|wall|floor|doorway|frame)\b/i,
-        // Interior Design/Rearrangement (explicit non-person context)
-        /\b(rearrang|redesign|layout|interior|decor|furnish|setup|arrange|fit|fits?)\b/i,
-      ];
-      
-      const hasPersonalAttribute = personalAttributeMarkers.some(m => m.test(fullContext));
-      const hasObjectSubject = objectSubjectMarkers.some(m => m.test(fullContext));
-      const hasIdMarker = idContextMarkers.some(m => m.test(fullContext));
-      const hasNonIdMarker = nonIdContextMarkers.some(m => m.test(fullContext));
-      
-      // SUPPRESS ONLY if the measurement clearly applies to an object, not a person
-      // Allow if: personal attributes detected OR id marker detected OR no non-ID marker
-      const shouldSuppress = hasObjectSubject || (hasNonIdMarker && !hasPersonalAttribute && !hasIdMarker);
-      
-      if (shouldSuppress) {
-        console.log(`[TrustPrompt/contextFilter] height_mention suppressed: "${rawMatch}"`);
-        console.log(`  Personal: ${hasPersonalAttribute}, ID: ${hasIdMarker}, Object: ${hasObjectSubject}, Non-ID: ${hasNonIdMarker}`);
+      const hasTargetContext = targetHeightIndicators.some(m => m.test(broadContext));
+      if (hasTargetContext) {
+        console.log(`[TrustPrompt/contextFilter] height_mention SUPPRESSED: "${rawMatch}" (target/goal height, not actual)`);
+        console.log(`  Context contains target indicator: ...${broadContext.substring(Math.max(0, broadContext.length - 100))}...`);
+        return false;
       }
       
-      return !shouldSuppress; // Return false to suppress, true to allow
+      // ★ NEW: Stricter detection of OBJECT vs PERSON context
+      // These phrases CLEARLY indicate the measurement is about an OBJECT (bike, room, furniture, etc.)
+      const objectContextIndicators = [
+        // Simple patterns: "room is X", "bike is X", etc
+        /\broom\s+is\s+\d+/i,
+        /\bbike\s+(?:seat\s+)?is\s+\d+/i,
+        /\bceiling\s+is\s+\d+/i,
+        /\bdoor\s+is\s+\d+/i,
+        /\bfurniture\s+is\s+\d+/i,
+        // "the room height" vs "my height"
+        /\b(?:the\s+)?(?:room|ceiling|door|shelf|building)\s+(?:height|width|depth)/i,
+        // Pattern: room + dimension word + number
+        /\b(?:room|ceiling|door|shelf|building).*?(?:feet|cm|meters?|tall|high)\b/i,
+      ];
+      
+      // ★ ISSUE #3 FIX: Generalized PERSON context (not just user/family)
+      // These phrases indicate the measurement is about ANY PERSON, not just the writer
+      const personContextIndicators = [
+        // Direct personal statements (user/family)
+        /\b(i\s+(?:am|'m)|my|me|myself)\b.*?(?:height|tall|cm|m|feet|ft|inches?)/i,
+        /\b(height|tall)\b.*?(?:is|:)?\s*(?:my|mine|i|me)\b/i,
+        // ★ NEW: Any person reference (not limited to user/family)
+        // "someone", "a person", "the athlete", "each person", etc.
+        /\b(?:person|man|woman|boy|girl|child|adult|someone|anybody|he|she|them|they|individual)\b.*?(?:height|tall|cm|m|feet|ft|inches?)/i,
+        // Person nouns - family and others (expanded for ANY person detection)
+        /\b(?:sister|brother|mother|father|son|daughter|cousin|aunt|uncle|grandfather|grandmother|friend|colleague|relative|family|person|man|woman|boy|girl|actor|athlete|employee|student|patient|client|driver|teacher|doctor|nurse|officer|agent)\b.*?(?:height|tall|cm|m|feet|ft|inches?)/i,
+        /\b(?:sister|brother|mother|father|son|daughter|cousin|aunt|uncle|friend|colleague|relative|family|person|man|woman|boy|girl)\b.*?(?:is|are)\s+(?:\d+(?:\.\d+)?)\s*(?:cm|m|feet|ft|inches?)/i,
+        // Job/role context with height (indicates person)
+        /\b(engineer|director|manager|doctor|nurse|teacher|driver|athlete|actor|model|officer|agent|worker|employee|student|patient)\b.*?(?:height|tall|cm|m|feet|ft|inches?)/i,
+        // Age + height context (always personal)
+        /(?:age|year|yo|y\.o\.)\b.*?(?:height|tall|cm|m|feet|ft|inches?)/i,
+        // Name + height (person profile)
+        /\b[A-Z][a-z]+\s+[A-Z][a-z]+\b.*?(?:height|tall|cm|m|feet|ft|inches?)/i,
+        // Multiple personal attributes
+        /(?:height|tall|cm|m|feet|ft|inches?)\s+.*?(?:weight|age|name|job|position|email|phone)/i,
+      ];
+      
+      // ID/Personal Document Context - ALWAYS ALLOW
+      const idContextMarkers = [
+        /\b(id|driver.?s?.*license|passport|identification|document|form|medical|health|record|profile|resume|cv)\b/i,
+        /\b(height|weight|physical.*characteristic|personal.*information|biometric|measurement)\b/i,
+      ];
+      
+      const hasObjectContext = objectContextIndicators.some(m => m.test(fullContext));
+      const hasPersonContext = personContextIndicators.some(m => m.test(fullContext));
+      const hasIdMarker = idContextMarkers.some(m => m.test(fullContext));
+      
+      // ★ DECISION LOGIC (Strict):
+      // 1. If this is in an ID/document context → ALWAYS ALLOW (this is likely PII)
+      // 2. If person context is detected → ALLOW (direct personal statement about ANY person)
+      // 3. If object context is detected AND NO person context → SUPPRESS (measurement is about object, not person)
+      // 4. If no context is clear → ALLOW (err on side of caution for personal info)
+      
+      if (hasIdMarker) {
+        // ID document context always has height PII
+        return true;
+      }
+      
+      if (hasObjectContext && !hasPersonContext) {
+        // This is about an object (bike, room, etc.), not a person
+        console.log(`[TrustPrompt/contextFilter] height_mention SUPPRESSED: "${rawMatch}" (object context)`);
+        console.log(`  Object=${hasObjectContext}, Person=${hasPersonContext}, ID=${hasIdMarker}`);
+        return false;  // SUPPRESS
+      }
+      
+      // Person context OR ambiguous context → ALLOW (this is likely personal height info)
+      console.log(`[TrustPrompt/contextFilter] height_mention ALLOWED: "${rawMatch}" (person context or ambiguous)`);
+      console.log(`  Object=${hasObjectContext}, Person=${hasPersonContext}, ID=${hasIdMarker}`);
+      return true;
     }
   },
 
@@ -2715,18 +2781,28 @@ const TRUSTPROMPT_PATTERNS = [
     id: "weight_mention",
     label: "Weight Mention",
     reason: "Weight is personal physical characteristic information under RA 10173. Only captured in ID/document contexts.",
-    regex: /\b(?:(?:weight|timbang|weighs?|heavy|mass)\s*(?:is|:)?\s*)?(?:(\d{1,4}(?:\.\d{1,2})?)\s*(?:kg|kilograms?|lbs?|pounds?|g|grams?|stone|oz|ounces?|ton|tonnes?))\b/gi,
+    // ★ IMPROVED REGEX: Strict but comprehensive weight detection
+    // Matches: "my weight is 70 kg", "Weight: 154 lbs", "I weigh 70 kg", "70 kg", etc.
+    // Key: Made to catch ALL weight measurements then contextFilter distinguishes personal vs object
+    regex: /(?:(?:my|his|her|their)\s+)?(?:weight|timbang)?\s*(?:is|:)?\s*(?:(\d{1,4}(?:\.\d{1,2})?)\s*(?:kg|kilograms?|lbs?|pounds?|g|grams?|stone|oz|ounces?|ton|tonnes?))|(?:i\s+)?(?:weigh|weighs?)\s+(?:about|around)?\s*(\d{1,4}(?:\.\d{1,2})?)\s*(?:kg|kilograms?|lbs?|pounds?|g|grams?|stone|oz|ounces?|ton|tonnes?)/gi,
     risk: "low",
     validate: null,
     sanitize: (_m) => "[WEIGHT REDACTED]",
-    // POST-PROCESS: Extract only the numeric value and unit portion
-    // So "weigh 154 lbs" becomes "154 lbs", "weight: 70 kg" becomes "70 kg"
+    // POST-PROCESS: Extract only the measurement number + unit, discard prefix
+    // So "my weight is 70 kg" becomes just "70 kg"
+    // So "I weigh 154 lbs" becomes just "154 lbs"
     postProcess: (finding) => {
-      const match = finding.rawMatch;
-      // Extract only the number + unit portion, removing any preceding verbs/labels
-      // Use word boundary to ensure we match complete words
-      const cleaned = match.replace(/^(?:weigh|weighs|weight|timbang|heavy|mass)\b\s*(?:is|:)?\s*/i, '').trim();
-      return { ...finding, rawMatch: cleaned };
+      let match = finding.rawMatch;
+      // Remove any preceding non-numeric text (my, his, her, weight, is, :, weigh, etc.)
+      // Keep only: number + unit combinations
+      
+      // Pattern: "X.XX kg/lbs/g/etc"
+      const extracted = match.match(/(\d+(?:\.\d+)?)\s*(?:kg|kilograms?|lbs?|pounds?|g|grams?|stone|oz|ounces?|ton|tonnes?)/i);
+      if (extracted) {
+        match = extracted[0].trim();
+      }
+      
+      return { ...finding, rawMatch: match };
     },
     // CRITICAL: Only match weight in ID/personal document contexts
     // Do NOT match weight in product specs, shipping, recipes, or general measurements
@@ -2743,64 +2819,104 @@ const TRUSTPROMPT_PATTERNS = [
       // ★ IMPORTANT: Include rawMatch in fullContext so patterns can find "kg", "weight", etc.
       const fullContext = beforeText + " " + rawMatch.toLowerCase() + " " + afterText;
       
-      // Personal Attribute Context - ALLOW these (direct statements about self)
-      const personalAttributeMarkers = [
-        /\b(i\s+am|i\s*'?m|my|me)\s+.*?(?:weight|weighs?|kg|g|lbs?|pounds?)\b/i,
-        /\b(weight|weighs?)\s+(?:is|:)?\s*(?:my|mine|i|me)\b/i,
-        /\b(my|i\s+am|i\s*'?m)\s+.*?\b(?:kg|g|lbs?|pounds?)\b/i,
-        /\b(weighs?|weigh)\s+(?:about|around|approximately|roughly)?\s+(\d+)\s*(?:kg|g|lbs?|pounds?)\s+(?:now|currently|today)\b/i,
-        // Person profile context: Name at start, then characteristics
-        /^[A-Z][a-z]+\s+[A-Z][a-z]+.*?(?:weight|weighs?|kg|g|lbs?|pounds?)\b/i,
-        // Person data in breach/profile context - with specific job titles and personal markers
-        /\b(name|age|height|job|position|religion|faith|salary|loan|email|phone|engineer|director|manager|supervisor|doctor|nurse|teacher|driver)\b.*?(?:weight|weighs?|kg|g|lbs?|pounds?)\b/i,
-        /(?:weight|weighs?|kg|g|lbs?|pounds?).*?\b(height|age|name|job|position|religion|faith|salary|loan|email|phone|engineer|director|manager|supervisor|doctor|nurse|teacher|driver)\b/i,
-        // Breach/profile with multiple personal attributes: weight + height + job + email pattern
-        /(?:weight|weighs?|kg|g|lbs?|pounds?)\s+.*?(?:height|tall|cm|m|feet|ft|inches?)\s+.*?\b(engineer|director|manager|job|position|email|religion|faith|phone|salary)\b/i,
-        // Job titles as strong indicator of personal profile context
-        /\b(engineer|director|manager|supervisor|doctor|nurse|teacher|driver|accountant|architect|designer|analyst)\b.*?(?:weight|weighs?|kg|g|lbs?|pounds?)\b/i,
+      // ★ ISSUE #2 FIX: Suppress "target weight" or "goal weight" (not actual PII)
+      // These indicate aspirational goals, not current personal information
+      // Check the ENTIRE text, not just immediate context—target can be far from the measurement
+      
+      // Build a broader context window that includes the full before text
+      const broadContext = beforeText + " " + rawMatch.toLowerCase() + " " + afterText;
+      
+      // Aggressive patterns for detecting aspirational/goal context
+      const targetWeightIndicators = [
+        // Simple: "target X kg" or "goal X kg" (direct format - close together)
+        /\b(?:target|goal|aim|desired)\s+(?:is\s+)?(?:to\s+)?(?:weigh|be|reach)?\s*(?:\d+(?:\.\d+)?)\s*(?:kg|lbs?|pounds?|g|grams?)/i,
+        // "X kg by [date]" format indicates future/goal - this is explicit enough to suppress
+        /(?:\d+(?:\.\d+)?)\s*(?:kg|lbs?|pounds?|g|grams?)\s+by\s+(?:december|january|february|march|april|may|june|july|august|september|october|november|end|year|spring|summer|fall|winter|next|this)\b/i,
+        // "want to reach/weigh X kg" - explicit intention within a few words
+        /\b(?:want|wish|try|trying|hope|hoping)\s+(?:to\s+)?(?:reach|be|weigh|lose|gain).*?(?:\d+(?:\.\d+)?)\s*(?:kg|lbs?|pounds?|g|grams?)/i,
+        // ★ FIXED: "target/goal" should only suppress if it's describing THIS measurement, not a future one
+        // Check if target/goal+measurement are within 20 chars (same phrase), not across sentence
+        /\b(?:target|goal|aim|desired)\b(?:\s+(?:is|:))?\s{0,20}(?:\d+(?:\.\d+)?)\s*(?:kg|lbs?|pounds?|g|grams?)/i,
       ];
       
-      // Objects/Items that measurements apply to - SUPPRESS these
-      // These are explicit markers that the measurement is of an object, not a person
-      const objectSubjectMarkers = [
-        // Check if BEFORE text ends with packaging/object keywords
-        /\b(box|bag|package|container|parcel|item|carton|crate|case|mangoes?)\s*$/i,
-        /(?:mangoes?\s+package|dried\s+mangoes?)/i,
+      const hasTargetContext = targetWeightIndicators.some(m => m.test(broadContext));
+      
+      if (hasTargetContext) {
+        // This is a target/goal weight, not actual PII
+        console.log(`[TrustPrompt/contextFilter] weight_mention suppressed: "${rawMatch}" (target/goal weight, not actual)`);
+        console.log(`  Context contains target indicator: ...${broadContext.substring(Math.max(0, broadContext.length - 100))}...`);
+        return false;  // SUPPRESS
+      }
+      
+      // ★ NEW: Stricter detection of OBJECT vs PERSON context
+      // These phrases CLEARLY indicate the measurement is about an OBJECT (product, food, shipment, etc.)
+      const objectContextIndicators = [
+        // Objects with explicit measurement
+        /\b(package|parcel|box|item|product|merchandise|cargo|container|bag|carton|crate|mango|apple|rice|flour|sugar|ingredient)\b.*?(?:\d+(?:\.\d+)?)\s*(?:kg|lbs?|pounds?|g|grams?|stone|oz|ounces?|ton|tonnes?)/i,
+        // Food/cooking context
+        /\b(recipe|ingredient|cook|bake|flour|sugar|food|meal|dish|serving|portion|dried|fresh|produce|rice|beans|flour|sugar|butter|oil)\b.*?(?:\d+(?:\.\d+)?)\s*(?:kg|lbs?|pounds?|g|grams?|oz)/i,
+        // Shipping/logistics context
+        /\b(ship|shipping|courier|parcel|cargo|freight|mail|postal|delivery|transport|warehouse|order|shipment)\b.*?(?:\d+(?:\.\d+)?)\s*(?:kg|lbs?|pounds?|g|grams?|ton|tonnes?)/i,
+        // Product specs/weights
+        /\b(product|item|package|container).*?(?:weight|weighs?)\b.*?(?:\d+(?:\.\d+)?)\s*(?:kg|lbs?|pounds?|g|grams?|stone|oz|ounces?|ton|tonnes?)/i,
+        // Measurement of objects
+        /(?:\d+(?:\.\d+)?)\s*(?:kg|lbs?|pounds?|g|grams?|stone|oz|ounces?|ton|tonnes?)\s+(?:parcel|box|container|item|product|shipment)/i,
       ];
       
-      // Remove beforeTextEndsWithPackaging since it's now part of objectSubjectMarkers check
+      // ★ ISSUE #3 FIX: Generalized PERSON context (not just user/family)
+      // These phrases indicate the measurement is about ANY PERSON, not just the writer
+      const personContextIndicators = [
+        // Direct personal statements (user/family)
+        /\b(i\s+(?:am|'m)|my|me|myself)\b.*?(?:weight|weighs?|kg|lbs?|pounds?|g|grams?)/i,
+        /\b(weight|weighs?)\b.*?(?:is|:)?\s*(?:my|mine|i|me)\b/i,
+        // ★ NEW: Any person reference (not limited to user/family)
+        // "someone", "a person", "the athlete", "each person", etc.
+        /\b(?:person|man|woman|boy|girl|child|adult|someone|anybody|anybody|he|she|them|they|individual)\b.*?(?:weight|weighs?|kg|lbs?|pounds?|g|grams?)/i,
+        // Person nouns - family and others (expanded for ANY person detection)
+        /\b(?:sister|brother|mother|father|son|daughter|cousin|aunt|uncle|grandfather|grandmother|friend|colleague|relative|family|person|man|woman|boy|girl|actor|athlete|employee|student|patient|client|driver|teacher|doctor|nurse|officer|agent)\b.*?(?:weight|weighs?|kg|lbs?|pounds?|g|grams?)/i,
+        /\b(?:sister|brother|mother|father|son|daughter|cousin|aunt|uncle|friend|colleague|relative|family|person|man|woman|boy|girl)\b.*?(?:is|are)\s+(?:\d+(?:\.\d+)?)\s*(?:kg|lbs?|pounds?|g|grams?)/i,
+        // Job/role context with weight (indicates person)
+        /\b(engineer|director|manager|doctor|nurse|teacher|driver|athlete|actor|model|officer|agent|worker|employee|student|patient)\b.*?(?:weight|weighs?|kg|lbs?|pounds?|g|grams?)/i,
+        // Age + weight context (always personal)
+        /(?:age|year|yo|y\.o\.)\b.*?(?:weight|weighs?|kg|lbs?|pounds?|g|grams?)/i,
+        // Name + weight (person profile)
+        /\b[A-Z][a-z]+\s+[A-Z][a-z]+\b.*?(?:weight|weighs?|kg|lbs?|pounds?|g|grams?)/i,
+        // Multiple personal attributes (indicates person)
+        /(?:weight|weighs?|kg|lbs?|pounds?|g|grams?)\s+.*?(?:height|age|name|job|position|email|phone)/i,
+        // Health/fitness context (personal)
+        /\b(health|fitness|gym|diet|exercise|sport|athletic|bodyweight|bmi|body\s+mass|nutritionist|dietitian)\b.*?(?:weight|weighs?|kg|lbs?|pounds?|g|grams?)/i,
+      ];
       
-      // ID/Personal Document Context - ALLOW these
+      // ID/Personal Document Context - ALWAYS ALLOW
       const idContextMarkers = [
-        /\b(id|driver.?s?.*license|passport|identification|document|medical|health|record|profile)\b/i,
-        /\b(height|weight|physical.*characteristic|personal.*information|biometric)\b/i,
+        /\b(id|driver.?s?.*license|passport|identification|document|form|medical|health|record|profile|resume|cv|biometric)\b/i,
+        /\b(height|weight|physical.*characteristic|personal.*information|biometric|measurement)\b/i,
       ];
       
-      // Non-ID Contexts - SUPPRESS these (these are NOT personal information)
-      // Note: Be conservative - don't suppress if it could be personal profile
-      const nonIdContextMarkers = [
-        // Shipping/Logistics — explicit non-person context
-        /\b(ship|shipping|courier|parcel|cargo|freight|mail|postal|delivery|transport|estimate|cost|charge|fee|order|shipped|warehouse)\b/i,
-        // Food/Cooking — explicit non-person context
-        /\b(recipe|ingredient|cook|bake|flour|sugar|food|meal|dish|serving|portion|bag.*mangoes?|dried.*mangoes?|rice)\b/i,
-      ];
-      
-      // Exclude: Furniture/Objects context - too many false positives with personal data
-      // A furniture measurement appearing with height/weight keywords could still be personal profile
-      
-      const hasPersonalAttribute = personalAttributeMarkers.some(m => m.test(fullContext));
-      const hasObjectSubject = objectSubjectMarkers.some(m => m.test(beforeText));  // ★ Check BEFORE text only for object detection
+      const hasObjectContext = objectContextIndicators.some(m => m.test(fullContext));
+      const hasPersonContext = personContextIndicators.some(m => m.test(fullContext));
       const hasIdMarker = idContextMarkers.some(m => m.test(fullContext));
-      const hasNonIdMarker = nonIdContextMarkers.some(m => m.test(fullContext));
       
-      // SUPPRESS ONLY if clear non-person context AND no personal indicators
-      // IMPORTANT: If we have STRONG shipping indicators (warehouse, parcel, shipped),
-      // suppress the measurement even if there's a coincidental personal marker match
-      // This handles cases like "LOAN APPLICATION FORM" matching with "kg"
-      const hasStrongShippingIndicator = /\b(warehouse|parcel|shipped|shipping|courier|order.*shipped|ship to)\b/i.test(fullContext);
-      const shouldSuppress = hasObjectSubject || (hasNonIdMarker && !hasPersonalAttribute && !hasIdMarker) || (hasStrongShippingIndicator && !hasIdMarker);
+      // ★ DECISION LOGIC (Strict):
+      // 1. If this is in an ID/document context → ALWAYS ALLOW (this is likely PII)
+      // 2. If person context is detected → ALLOW (direct personal statement about ANY person)
+      // 3. If object context is detected AND NO person context → SUPPRESS (measurement is about object, not person)
+      // 4. If no context is clear → ALLOW (err on side of caution for personal info)
       
-      return !shouldSuppress; // Return false to suppress, true to allow
+      if (hasIdMarker) {
+        // ID document context always has weight PII
+        return true;
+      }
+      
+      if (hasObjectContext && !hasPersonContext) {
+        // This is about an object (food, package, etc.), not a person
+        console.log(`[TrustPrompt/contextFilter] weight_mention suppressed: "${rawMatch}" (object context detected)`);
+        console.log(`  Context: Object=${hasObjectContext}, Person=${hasPersonContext}, ID=${hasIdMarker}`);
+        return false;  // SUPPRESS
+      }
+      
+      // Person context OR ambiguous context → ALLOW (this is likely personal weight info)
+      return true;
     }
   },
 
@@ -2965,7 +3081,9 @@ const TRUSTPROMPT_PATTERNS = [
       return "[REDACTED-ID-FUNCTION-ARG]";
     }
   }
-
+  // ★ NOTE: height_mention and weight_mention patterns have been consolidated above
+  // with comprehensive contextFilter functions. Duplicate simplified patterns have been
+  // removed to avoid 4x duplication of findings.
 ];
 
 // Freeze to prevent accidental mutation at runtime.

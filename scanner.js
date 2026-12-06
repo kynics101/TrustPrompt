@@ -1606,9 +1606,75 @@ const TrustScanner = (() => {
       if (attrTailIsSelf(prefix, ATTR_LEAD_RE)) return true;
       if (attrTailIsSelf(prefix, ATTR_POSSESSIVE_RE)) return true;
       if (allowHave && attrTailIsSelf(prefix, ATTR_LEAD_HAVE_RE)) return true;
+      // ★ NEW: Check for family relationships ("my sister is 159 cm", "my brother's height", etc.)
+      if (checkFamilyRelationshipAttribution(prefix, f.patternId)) return true;
       if (isAttributeRecordValue(fullText, end)) return true;
     }
     return false;
+  }
+
+  // ── Personal Attribute Attribution Check ────────────────────────────────
+  // Accepts personal attributes (height, weight) when they're clearly attributed to a HUMAN.
+  // Rejects findings that are clearly about objects/things (not people).
+  // This is flexible and works with any context - as long as it's a person, we score it.
+  function checkFamilyRelationshipAttribution(prefix, patternId) {
+    if (!prefix || typeof prefix !== "string") return false;
+    
+    // ★ REJECT: If this measurement is clearly about an OBJECT, don't score it
+    const objectKeywords = [
+      "cube", "box", "room", "door", "bike", "seat", "shelf", "table", "chair",
+      "building", "wall", "ceiling", "floor", "window", "frame", "object", "item",
+      "thing", "package", "container", "product", "furniture", "equipment", "vehicle",
+      "car", "truck", "boat", "tree", "plant", "structure"
+    ];
+    for (const obj of objectKeywords) {
+      if (prefix.toLowerCase().includes(obj)) {
+        console.log(`[TrustPrompt/checkFamilyRelationshipAttribution] REJECTED (object): "${obj}" found`);
+        return false;  // Object measurement - don't score
+      }
+    }
+    
+    // ★ ACCEPT: Any mention of a PERSON (broad criteria)
+    // This includes: family, pronouns, names, person descriptors, job titles, etc.
+    const personKeywords = [
+      // Family
+      "sister", "brother", "mother", "father", "mom", "dad", "mum",
+      "son", "daughter", "cousin", "aunt", "uncle", "grandfather", "grandpa",
+      "grandmother", "grandma", "niece", "nephew", "wife", "husband", "spouse",
+      "partner", "friend", "colleague", "relative", "family",
+      // Pronouns & personal
+      "i ", "i'm", "my ", "me ", "you ", "he ", "she ", "they ",
+      "his ", "her ", "their ",
+      // Person descriptors
+      "person", "man", "woman", "boy", "girl", "child", "adult", "kid",
+      "guy", "girl", "human", "individual",
+      // Job/role titles (people in roles)
+      "doctor", "nurse", "teacher", "student", "officer", "agent", "worker",
+      "employee", "manager", "director", "athlete", "actor", "model", "artist",
+      "musician", "player", "player", "captain", "president", "king", "queen",
+      // Common names (examples - this is broad)
+      "john", "mary", "james", "sarah", "mike", "jane", "robert", "linda",
+      // Health/fitness context (inherently personal)
+      "patient", "client", "visitor", "guest", "resident", "member",
+      // Document/record context (inherently personal)
+      "id", "license", "passport", "medical", "health", "record", "profile"
+    ];
+    
+    let hasPersonKeyword = false;
+    for (const person of personKeywords) {
+      if (prefix.toLowerCase().includes(person)) {
+        hasPersonKeyword = true;
+        console.log(`[TrustPrompt/checkFamilyRelationshipAttribution] ACCEPTED: found person keyword "${person}"`);
+        break;
+      }
+    }
+    
+    if (!hasPersonKeyword) {
+      console.log(`[TrustPrompt/checkFamilyRelationshipAttribution] REJECTED (no person): no personal keywords in prefix`);
+      return false;
+    }
+    
+    return true;
   }
 
   // ── Name-linked job titles and organizations (scoring gate) ───────────────
@@ -1953,6 +2019,7 @@ const TrustScanner = (() => {
     const criticalPatterns = [
       'credit_card', 'api_key', 'jwt', 'birthday_date', 'email',
       'ipv4', 'ipv6', 'mac_address',  // Network/device identifiers - never filter by context
+      'height_mention', 'weight_mention',  // ★ Physical characteristics - critical PII under RA 10173
       // Philippine Government IDs (all CRITICAL tier)
       'ph_id_philid', 'ph_id_umid', 'ph_id_passport', 'ph_id_prc', 
       'ph_id_philhealth', 'ph_id_postal', 'ph_id_drivers_license', 

@@ -1988,6 +1988,12 @@ const TRUSTPROMPT_PATTERNS = [
         /\b(turned|turning|just\s+turned|will\s+turn|when\s+i\s+was|on\s+my\s+(?:\d+th\s+)?birthday)\b/i,
       ];
       
+      console.log(`[TrustPrompt/birthday_date] Testing birthdayIndicators against context: "${context.substring(0, 100)}..."`);
+      for (let i = 0; i < birthdayIndicators.length; i++) {
+        const matches = birthdayIndicators[i].test(context);
+        console.log(`[TrustPrompt/birthday_date]   Indicator ${i}: ${matches ? 'MATCH' : 'no match'} - ${birthdayIndicators[i]}`);
+      }
+      
       if (birthdayIndicators.some(p => p.test(context))) {
         console.log(`[TrustPrompt/birthday_date] contextFilter returning TRUE (allow) for: "${rawMatch}" due to birthday indicators`);
         return true; // Allow it - this is explicitly a birthday

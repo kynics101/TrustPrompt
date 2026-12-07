@@ -4997,6 +4997,11 @@ const TrustScanner = (() => {
     const unformattedBlocks = extractUnformattedCodeBlocks(textForDetection);
     console.log(`[TrustPrompt/scanner] runSourceCodeDetection: extracted ${unformattedBlocks.length} blocks`);
     
+    // DEBUG: Log the raw blocks before processing
+    unformattedBlocks.forEach((block, idx) => {
+      console.log(`[TrustPrompt/scanner] DEBUG: Block #${idx} (length ${block.rawMatch.length}): "${block.rawMatch.substring(0, 80).replace(/\n/g, '\\n')}"`);
+    });
+    
     for (const block of unformattedBlocks) {
       console.log(`[TrustPrompt/scanner] Processing block: "${block.rawMatch.substring(0, 30)}..." classification=${block.scoreObj.classification}`);
       
@@ -5037,23 +5042,28 @@ const TrustScanner = (() => {
         
         // PRIORITY 1: Check if line HAS code syntax (const/let/var, assignment, etc.)
         // If it has ACTUAL code keywords/patterns, it's code (even with prose)
-        if (codeLinePatterns.some(p => p.test(t))) {
+        const hasCodePattern = codeLinePatterns.some(p => p.test(t));
+        if (hasCodePattern) {
+          console.log(`[TrustPrompt/scanner] isCodeLine("${t.substring(0, 50)}") = true (matched code pattern)`);
           return true;
         }
         
         // PRIORITY 2: Check if line contains code-like syntax characters
         // If it has operators, brackets, assignment, it's likely code
         if (/[\{\}\[\]\(\);,=:]/.test(t)) {
+          console.log(`[TrustPrompt/scanner] isCodeLine("${t.substring(0, 50)}") = true (has code syntax)`);
           return true;
         }
         
         // PRIORITY 3: If NO code syntax detected, check if it's pure prose
         // Only filter out if it matches PROSE-ONLY patterns (no code keywords)
         if (proseOnlyPatterns.some(p => p.test(t))) {
+          console.log(`[TrustPrompt/scanner] isCodeLine("${t.substring(0, 50)}") = false (prose pattern)`);
           return false;
         }
         
         // Otherwise, it's uncertain - keep it
+        console.log(`[TrustPrompt/scanner] isCodeLine("${t.substring(0, 50)}") = true (uncertain)`);
         return true;
       };
       

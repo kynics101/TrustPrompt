@@ -2307,6 +2307,7 @@ const TrustScanner = (() => {
       // If it has personal markers (born, birthday, date of birth), always allow
       // This covers: "I was born...", "my birthday...", form fields with "date of birth"
       if (hasPersonalMarker) {
+        console.log(`[TrustPrompt/context] NOT filtering ${patternId}: found personal birthday marker in context`);
         return false;  // Do NOT filter
       }
       
@@ -2320,6 +2321,10 @@ const TrustScanner = (() => {
       if (beforeText.trim().length < 30 && afterText.trim().length < 30) {
         return false;  // Do NOT filter
       }
+      
+      // If we reach here, it's an ambiguous date — suppress it to be safe
+      console.log(`[TrustPrompt/context] filtered ${patternId}: ambiguous date with no clear personal context`);
+      return true;
     }
 
     // 9. ph_address: creative-work titles and asking-for-directions contexts.

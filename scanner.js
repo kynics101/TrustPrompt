@@ -4056,9 +4056,23 @@ const TrustScanner = (() => {
       if (!pattern.regex) continue; // ph_mobile and any future regex-less patterns skip Path A
       const re = new RegExp(pattern.regex.source, pattern.regex.flags);
       let match;
+      
+      // Add debug logging for birthday_date
+      let matchCount = 0;
+      const startPos = normalisedText.search(re);
+      if (pattern.id === 'birthday_date' && startPos !== -1) {
+        console.log(`[TrustPrompt/Path A] Examining birthday_date pattern in text: "${normalisedText.substring(0, 100)}..."`);
+      }
+      
       while ((match = re.exec(normalisedText)) !== null) {
+        matchCount++;
         const raw = match[0];
         const matchIndex = match.index;
+        
+        // DEBUG: Log ALL matches for birthday_date
+        if (pattern.id === 'birthday_date') {
+          console.log(`[TrustPrompt/Path A] birthday_date REGEX MATCHED: "${raw}" at index ${matchIndex}`);
+        }
         
         // DEBUG: Log ALL matches for high-risk patterns
         const isHighRisk = ['ph_id_philid', 'credit_card', 'email'].includes(pattern.id);
@@ -4101,8 +4115,14 @@ const TrustScanner = (() => {
         if (pattern.contextFilter && typeof pattern.contextFilter === 'function') {
           const shouldSuppress = !pattern.contextFilter(effectiveMatch, normalisedText, matchIndex);
           if (shouldSuppress) {
+            if (pattern.id === 'birthday_date') {
+              console.log(`[TrustPrompt/Path A] birthday_date contextFilter returned FALSE, suppressing: "${effectiveMatch}"`);
+            }
             if (isHighRisk) console.log(`[TrustPrompt/contextFilter] suppressed ${pattern.id}: ${effectiveMatch.slice(0, 30)}`);
             continue;
+          }
+          if (pattern.id === 'birthday_date') {
+            console.log(`[TrustPrompt/Path A] birthday_date contextFilter returned TRUE, proceeding with: "${effectiveMatch}"`);
           }
         }
 
@@ -4437,6 +4457,10 @@ const TrustScanner = (() => {
           source:      "A_regex",
           isTriggerOnly: pattern.isTriggerOnly || false  // TASK-4.8: Mark trigger-only patterns
         };
+        
+        if (pattern.id === 'birthday_date') {
+          console.log(`[TrustPrompt/Path A] Adding birthday_date finding: rawMatch="${displayMatch}", risk="${pattern.risk}"`);
+        }
         
         // Apply pattern-specific post-processing (e.g., strip verbs from weight_mention)
         if (pattern.postProcess && typeof pattern.postProcess === 'function') {

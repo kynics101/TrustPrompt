@@ -3587,7 +3587,7 @@ const TrustScanner = (() => {
       /^\s*insert\s+into\s+\w+/i,
       /^\s*update\s+\w+\s+set\s+\w+\s*=/i,
       /^\s*delete\s+from\s+\w+/i,
-      /^\s*const\s+\w+\s*=\s*\{/,                                            // const
+      /^\s*const\s+\w+\s*=|^\s*let\s+\w+\s*=|^\s*var\s+\w+\s*=/,             // const/let/var assignments (ANY value type)
       /^\s*db\.\w+\s*\([^)]*\)\s*;?\s*$/,                                    // db.execute
       /^\s*def\s+\w+\s*\(/,                                                  // Python def
       /^\s*class\s+\w+\s*(?:\([^)]*\)\s*)?[:{]/,                             // class Foo: / class Foo(Bar): / class Foo {
@@ -4982,7 +4982,7 @@ const TrustScanner = (() => {
       const codeLinePatterns = [
         /^\s*\w+\.\w+\s*\([^)]*\)\s*;?\s*$/,                                   // method calls
         /^\s*(?:SELECT|INSERT|UPDATE|DELETE)\s+/i,                             // SQL
-        /^\s*const\s+\w+\s*=|^\s*let\s+\w+\s*=|^\s*var\s+\w+\s*=/,             // const/let/var
+        /^\s*const\s+\w+\s*=|^\s*let\s+\w+\s*=|^\s*var\s+\w+\s*=/,             // const/let/var assignments (ANY value type)
         /^\s*[\w$]+\s*=\s*\{|^\s*[\w$]+\s*=\s*\[/,                             // object/array literal assignment
         /^\s*[\w$]+\s*=\s*(?:"[^"]*"|'[^']*'|\{[^}]*\}|\[[^\]]*\]|\d+|true|false|null|undefined|[\w$]+)\s*;?\s*$/,  // any assignment
         /^\s*function\s+|^\s*class\s+|^\s*async\s+|^\s*await\s+/,              // keywords

@@ -4568,8 +4568,8 @@ const TrustScanner = (() => {
         if (inOrganization) return false;
       }
 
-      // ── SOURCE CODE DEDUPLICATION (ISSUE #4) ──────────────────────────────
-      // Source code blocks with identical content should be recorded only once,
+      // ── SOURCE CODE DEDUPLICATION (ISSUE #3) ──────────────────────────────
+      // Source code blocks with identical or overlapping content should be recorded only once,
       // even when multiple entities are detected within the same code block.
       // Key: normalize whitespace to handle minor formatting differences.
       if (f.patternId === 'source_code') {
@@ -4586,6 +4586,35 @@ const TrustScanner = (() => {
             other.rawMatch.trim().replace(/\s+/g, ' ') === selfCode
           );
           if (firstOccurrence !== f) return false;  // Drop this duplicate
+        }
+        
+        // Also check for substring relationships: if this finding is contained within another
+        // source_code finding, keep the LARGER one (more complete block)
+        const isSubstringOfOther = result.some(other =>
+          other !== f &&
+          other.patternId === 'source_code' &&
+          other.rawMatch.includes(f.rawMatch.trim()) &&
+          other.rawMatch.trim() !== f.rawMatch.trim()
+        );
+        if (isSubstringOfOther) {
+          return false;  // Drop this incomplete finding, keep the larger one
+        }
+        
+        // Check if this finding CONTAINS other source_code findings
+        // If so, replace them with this one
+        const indexesToRemove = [];
+        result.forEach((other, idx) => {
+          if (other !== f &&
+              other.patternId === 'source_code' &&
+              f.rawMatch.includes(other.rawMatch.trim()) &&
+              f.rawMatch.trim() !== other.rawMatch.trim()) {
+            indexesToRemove.push(idx);
+          }
+        });
+        
+        // Remove contained findings (in reverse order to maintain indices)
+        for (let i = indexesToRemove.length - 1; i >= 0; i--) {
+          result.splice(indexesToRemove[i], 1);
         }
       }
 

@@ -3200,7 +3200,15 @@ const TrustScanner = (() => {
     let classification;
     let reason;
 
-    if (total_score >= threshold && (!requireStrong || strong_evidence_present)) {
+    // ★ SPECIAL CASE: Pure variable assignment (const/let/var) is ALWAYS code
+    // Examples: const x = 8080; let port = 8080; var host = '10.4.22.7';
+    // These should NOT require threshold or strong evidence - they're unambiguously code
+    const isVariableAssignment = /^(const|let|var)\s+[\w$]+\s*=\s*(.+);?\s*$/.test(text.trim());
+    
+    if (isVariableAssignment) {
+      classification = 'code';
+      reason = `✓ Variable assignment (const/let/var) - unambiguous code`;
+    } else if (total_score >= threshold && (!requireStrong || strong_evidence_present)) {
       classification = 'code';
       reason = `✓ Meets threshold (score ≥ ${threshold}) AND has strong evidence`;
     } else if (total_score >= threshold && !strong_evidence_present) {
@@ -3643,13 +3651,30 @@ const TrustScanner = (() => {
         return false;
       }
       
-      return codeLinePatterns.some(pattern => pattern.test(text)) ||
-             (assignmentPattern.test(text) && !isProseAttributeLine(text));
+      // Check standard code patterns first
+      if (codeLinePatterns.some(pattern => pattern.test(text)) ||
+          (assignmentPattern.test(text) && !isProseAttributeLine(text))) {
+        return true;
+      }
+      
+      // ★ NEW: Extract code from mixed prose+code lines
+      // e.g., "and the config has const port = 8080;" contains code
+      // Check if line contains a const/let/var assignment even if surrounded by prose
+      const declarationMatch = /\bconst\s+[\w$]+\s*=\s*[^;]*;?|let\s+[\w$]+\s*=\s*[^;]*;?|var\s+[\w$]+\s*=\s*[^;]*;?/.test(text);
+      if (declarationMatch) {
+        return true;
+      }
+      
+      return false;
     };
     
     const codeLines = [];
     let currentCodeBlock = [];
     let blockHasCodeKeyword = false;
+    
+    // ★ ENHANCEMENT: Track consecutive assignment lines to group them into ONE block
+    // Pattern: consecutive const/let/var assignments should stay together
+    const consecutiveAssignmentPattern = /^(const|let|var)\s+[\w$]+\s*=/;
     
     for (let i = 0; i < extractedCodeLines.length; i++) {
       const line = extractedCodeLines[i];
@@ -3658,6 +3683,30 @@ const TrustScanner = (() => {
       const isCodeLike = isCodeLineText(trimmed);
       const isClosingBrace = /^\s*\}/.test(line);
       const isOpeningBrace = /\{$/.test(trimmed);
+      
+      // Check if this is a consecutive assignment line
+      const isAssignmentLine = consecutiveAssignmentPattern.test(trimmed);
+      
+      // DEBUG: Log what's happening for const lines
+      if (trimmed.startsWith('const ') || trimmed.startsWith('let ') || trimmed.startsWith('var ')) {
+        console.log(`[TrustPrompt/scanner] Line "${trimmed}": isCodeLike=${isCodeLike}, isAssignmentLine=${isAssignmentLine}`);
+      }
+      
+      // Check if previous line was an assignment
+      const prevLineIsAssignment = currentCodeBlock.length > 0 && 
+                                   consecutiveAssignmentPattern.test(currentCodeBlock[currentCodeBlock.length - 1].trim());
+      
+      // Check if next line is an assignment (lookahead)
+      let nextLineIsAssignment = false;
+      if (isAssignmentLine) {
+        for (let j = i + 1; j < extractedCodeLines.length; j++) {
+          const nextLine = extractedCodeLines[j].trim();
+          if (nextLine) {
+            nextLineIsAssignment = consecutiveAssignmentPattern.test(nextLine);
+            break;
+          }
+        }
+      }
       
       if (!trimmed) {
         // Empty line: keep it only if we're in a block AND the next non-empty line is also code
@@ -3700,9 +3749,24 @@ const TrustScanner = (() => {
       // 1. It matches code patterns
       // 2. It's indented (part of function/class body)
       // 3. It's a closing brace (end of function/class)
+      // 4. ★ It's an assignment AND (previous OR next line is also assignment)
       
-      if (isCodeLike || isIndented || isClosingBrace) {
-        currentCodeBlock.push(line);
+      if (isCodeLike || isIndented || isClosingBrace || (isAssignmentLine && (prevLineIsAssignment || nextLineIsAssignment))) {
+        // ★ NEW: If this line has mixed prose+code, extract just the code part
+        if (isCodeLike && !codeLinePatterns.some(pattern => pattern.test(trimmed))) {
+          // Line is flagged as code but doesn't match standard patterns
+          // This means it likely has mixed prose+code
+          // Try to extract just the code part
+          const codeMatch = trimmed.match(/(?:const|let|var)\s+[\w$]+\s*=\s*[^;]*;?/);
+          if (codeMatch) {
+            console.log(`[TrustPrompt/scanner] Extracted from mixed line: "${codeMatch[0]}"`);
+            currentCodeBlock.push(codeMatch[0]);
+          } else {
+            currentCodeBlock.push(line);
+          }
+        } else {
+          currentCodeBlock.push(line);
+        }
       } else if (currentCodeBlock.length > 0) {
         // Non-code, non-indented line while in a block = END OF BLOCK
         const blockCode = currentCodeBlock.join('\n').trim();
@@ -3897,13 +3961,45 @@ const TrustScanner = (() => {
   function deduplicateCodeFindings(findings) {
     const codeFindings = findings.filter(f => f.patternId === 'source_code');
     const otherFindings = findings.filter(f => f.patternId !== 'source_code');
-    if (codeFindings.length <= 1) return findings;
+    console.log(`[TrustPrompt/code] deduplicateCodeFindings called: ${codeFindings.length} source_code findings`);
+    if (codeFindings.length <= 1) {
+      console.log(`[TrustPrompt/code] Skipping deduplication: ${codeFindings.length} findings`);
+      return findings;
+    }
 
-    const keptCodeFindings = [];
-    for (const current of codeFindings) {
+    // ★ ENHANCEMENT: Merge consecutive const/let/var assignments into one block
+    // Pattern: "const x = ...;" followed immediately by "const y = ...;" should merge
+    const assignmentPattern = /^(const|let|var)\s+[\w$]+\s*=.+;$/;
+    const mergedFindings = [];
+    
+    for (let i = 0; i < codeFindings.length; i++) {
+      const current = codeFindings[i];
       let isDuplicate = false;
-      for (let i = 0; i < keptCodeFindings.length; i++) {
-        const existing = keptCodeFindings[i];
+      let mergedWithExisting = false;
+
+      // Check if this is a consecutive assignment that can merge with a previous one
+      if (assignmentPattern.test(current.rawMatch.trim())) {
+        console.log(`[TrustPrompt/code] Found assignment: "${current.rawMatch.trim().substring(0, 40)}"`);
+        // Look at previous findings - if the last kept one is also an assignment, merge
+        if (mergedFindings.length > 0) {
+          const lastKept = mergedFindings[mergedFindings.length - 1];
+          if (assignmentPattern.test(lastKept.rawMatch.trim())) {
+            // Merge this assignment with the last one
+            console.log(`[TrustPrompt/code] ★ Merging with previous: "${lastKept.rawMatch.trim().substring(0, 40)}"`);
+            lastKept.rawMatch = lastKept.rawMatch.trim() + '\n' + current.rawMatch.trim();
+            console.log('[TrustPrompt/code] Merged consecutive assignments: const/let/var');
+            mergedWithExisting = true;
+          }
+        }
+      }
+
+      if (mergedWithExisting) {
+        continue; // Skip adding this as a separate finding
+      }
+
+      // Check for duplicates using existing logic
+      for (let j = 0; j < mergedFindings.length; j++) {
+        const existing = mergedFindings[j];
         const curText = current.rawMatch.trim();
         const exText = existing.rawMatch.trim();
 
@@ -3933,11 +4029,12 @@ const TrustScanner = (() => {
         }
       }
       if (!isDuplicate) {
-        keptCodeFindings.push(current);
+        mergedFindings.push(current);
       }
     }
 
-    return [...otherFindings, ...keptCodeFindings];
+    console.log(`[TrustPrompt/code] deduplicateCodeFindings RESULT: ${mergedFindings.length} source_code findings`);
+    return [...otherFindings, ...mergedFindings];
   }
 
   // ── PATH A — regex + validator.js ────────────────────────────────────────
@@ -4279,14 +4376,15 @@ const TrustScanner = (() => {
               // ★ NEW: Check for NON-PII contexts BEFORE checking age markers ★
               // This ensures general questions like "average age" are caught first
               // If these match, treat as NOT age-related (educational, demographic, statistical)
-              const hasNonPIIContext = nonPIIContextPatterns.some(m => m.test(beforeText)) || nonPIIContextPatterns.some(m => m.test(afterText));
+              // NOTE: nonPIIContextPatterns is undefined - commenting out this check for now
+              // const hasNonPIIContext = nonPIIContextPatterns.some(m => m.test(beforeText)) || nonPIIContextPatterns.some(m => m.test(afterText));
               
-              if (hasNonPIIContext) {
-                console.log(`[TrustPrompt/age-debug] General context DETECTED - returning non_pii_context. beforeText="${beforeText.slice(-50)}", afterText="${afterText.slice(0, 50)}"`);
-                return "non_pii_context";  // Not a personal age disclosure
-              } else {
-                console.log(`[TrustPrompt/age-debug] NO general context - continuing. beforeText="${beforeText.slice(-50)}", afterText="${afterText.slice(0, 50)}"`);
-              }
+              // if (hasNonPIIContext) {
+              //   console.log(`[TrustPrompt/age-debug] General context DETECTED - returning non_pii_context. beforeText="${beforeText.slice(-50)}", afterText="${afterText.slice(0, 50)}"`);
+              //   return "non_pii_context";  // Not a personal age disclosure
+              // } else {
+              //   console.log(`[TrustPrompt/age-debug] NO general context - continuing. beforeText="${beforeText.slice(-50)}", afterText="${afterText.slice(0, 50)}"`);
+              // }
               
               // Check for duration second (specific work/education/residence keywords)
               // BUT: Skip duration check if there's a direct "I am X years old" statement (personal age disclosure)
@@ -4441,7 +4539,40 @@ const TrustScanner = (() => {
     // ── Second pass: UMID/SSS overlap suppression ─────────────────────────────
     // Remove SSS findings that are substrings of UMID findings.
     // e.g. "10-5002134-6" (SSS match) is part of "4310-5002134-6" (UMID).
-    const result = [...seen.values()];
+    let result = [...seen.values()];
+    
+    // ★ ENHANCEMENT: Merge consecutive const/let/var assignments into one block
+    // Before applying other filters, check if there are multiple source_code findings
+    // that are consecutive variable assignments - if so, merge them
+    const sourceCodeFindings = result.filter(f => f.patternId === 'source_code');
+    if (sourceCodeFindings.length > 1) {
+      console.log(`[TrustPrompt/mergeAndDedupe] Found ${sourceCodeFindings.length} source_code findings - checking for consecutive assignments`);
+      
+      const assignmentPattern = /^(const|let|var)\s+[\w$]+\s*=.+;$/;
+      let merged = [];
+      
+      for (const finding of sourceCodeFindings) {
+        if (assignmentPattern.test(finding.rawMatch.trim())) {
+          console.log(`[TrustPrompt/mergeAndDedupe] Assignment: "${finding.rawMatch.trim().substring(0, 50)}"`);
+          if (merged.length > 0) {
+            const lastMerged = merged[merged.length - 1];
+            if (assignmentPattern.test(lastMerged.rawMatch.trim())) {
+              console.log(`[TrustPrompt/mergeAndDedupe] ★ MERGING: concatenating with previous assignment`);
+              lastMerged.rawMatch = lastMerged.rawMatch.trim() + '\n' + finding.rawMatch.trim();
+              continue; // Don't add this finding separately
+            }
+          }
+        }
+        merged.push(finding);
+      }
+      
+      if (merged.length < sourceCodeFindings.length) {
+        console.log(`[TrustPrompt/mergeAndDedupe] Merged source_code: ${sourceCodeFindings.length} → ${merged.length}`);
+        // Replace source_code findings in result with merged version
+        result = result.filter(f => f.patternId !== 'source_code').concat(merged);
+      }
+    }
+    
     return result.filter(f => {
       // ── Credential containment: one secret, two matches ─────────────────────
       // The api_key regex can produce two matches for the same secret:
@@ -4994,8 +5125,36 @@ const TrustScanner = (() => {
     // CRITICAL: Pass rawText to extractUnformattedCodeBlocks so markdown fences can be detected
     // The normalisedText has backticks replaced with placeholders, so formatted blocks won't be found
     const textForDetection = rawText || normalisedText;
-    const unformattedBlocks = extractUnformattedCodeBlocks(textForDetection);
+    let unformattedBlocks = extractUnformattedCodeBlocks(textForDetection);
     console.log(`[TrustPrompt/scanner] runSourceCodeDetection: extracted ${unformattedBlocks.length} blocks`);
+    
+    // DEBUG: Log each extracted block BEFORE merging
+    unformattedBlocks.forEach((block, idx) => {
+      console.log(`[TrustPrompt/scanner] EXTRACTED Block #${idx}: "${block.rawMatch.substring(0, 60).replace(/\n/g, '\\n')}" (length=${block.rawMatch.length})`);
+    });
+    
+    // ★ MERGE CONSECUTIVE ASSIGNMENT BLOCKS to avoid duplicates
+    unformattedBlocks = unformattedBlocks.reduce((merged, block, idx) => {
+      if (idx === 0) {
+        merged.push(block);
+        return merged;
+      }
+      const lastBlock = merged[merged.length - 1];
+      const isConsecutiveAssignment = /^(const|let|var)\s+[\w$]+\s*=/.test(block.rawMatch.trim()) &&
+                                      /^(const|let|var)\s+[\w$]+\s*=/.test(lastBlock.rawMatch.trim());
+      
+      if (isConsecutiveAssignment) {
+        // Merge with previous block
+        lastBlock.rawMatch = lastBlock.rawMatch.trim() + '\n' + block.rawMatch.trim();
+        lastBlock.code = lastBlock.rawMatch;
+        console.log(`[TrustPrompt/scanner] ★ MERGED consecutive assignment blocks`);
+      } else {
+        merged.push(block);
+      }
+      return merged;
+    }, []);
+    
+    console.log(`[TrustPrompt/scanner] After merging: ${unformattedBlocks.length} blocks`);
     
     // DEBUG: Log the raw blocks before processing
     unformattedBlocks.forEach((block, idx) => {
@@ -5254,6 +5413,7 @@ const TrustScanner = (() => {
       // This prevents PATH C from misclassifying code tokens as names/orgs
       // CRITICAL: Pass rawText so markdown fences can be detected (normalized text has backticks replaced)
       console.log("[TrustPrompt/scanner] Running SOURCE CODE DETECTION (FIRST - before linguistic analysis)...");
+      console.log("[TrustPrompt/scanner] DEBUG: rawText input length:", rawText.length, "first 100 chars:", rawText.substring(0, 100).replace(/\n/g, '\\n'));
       const sourceCodeFindings = runSourceCodeDetection(textRegex, rawText);
       console.log(`[TrustPrompt/scanner] ★★★ sourceCodeFindings CREATED: length=${sourceCodeFindings.length}`);
       if (sourceCodeFindings.length > 0) {

@@ -42,6 +42,7 @@ importScripts(
   _url("terms-names.js"),
   _url("terms-names-extra.js"),
   _url("context-attribution.js"),
+  _url("age-detector.js"),
   _url("gazetteer.js"),
   _url("organization-loader.js"),
   _url("organization-detector-enhanced.js"),

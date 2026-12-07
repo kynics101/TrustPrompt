@@ -1983,19 +1983,26 @@ const TRUSTPROMPT_PATTERNS = [
       
       // ── PERSONAL BIRTHDAY INDICATORS (Allow these to be flagged) ──────────────────────
       // Only return true (flag as PII) if we see explicit personal birthday language
-      const birthdayIndicators = [
-        /\b(my\s+birthday|birthday\s+is|i\s+was\s+born|born\s+on|born\s+in|date\s+of\s+birth|dob\s*[:=]?|birthdate\s*[:=]?)\b/i,
-        /\b(turned|turning|just\s+turned|will\s+turn|when\s+i\s+was|on\s+my\s+(?:\d+th\s+)?birthday)\b/i,
+      // Use simple substring checks for robustness
+      const personalBirthdayKeywords = [
+        'my birthday',
+        'birthday is',
+        'i was born',
+        'born on',
+        'born in',
+        'date of birth',
+        'dob',
+        'birthdate'
       ];
       
-      console.log(`[TrustPrompt/birthday_date] Testing birthdayIndicators against context: "${context.substring(0, 100)}..."`);
-      for (let i = 0; i < birthdayIndicators.length; i++) {
-        const matches = birthdayIndicators[i].test(context);
-        console.log(`[TrustPrompt/birthday_date]   Indicator ${i}: ${matches ? 'MATCH' : 'no match'} - ${birthdayIndicators[i]}`);
-      }
+      const contextLower = context.toLowerCase();
+      const hasPersonalMarker = personalBirthdayKeywords.some(kw => contextLower.includes(kw));
       
-      if (birthdayIndicators.some(p => p.test(context))) {
-        console.log(`[TrustPrompt/birthday_date] contextFilter returning TRUE (allow) for: "${rawMatch}" due to birthday indicators`);
+      console.log(`[TrustPrompt/birthday_date] Testing personal keywords in context: "${contextLower.substring(0, 100)}..."`);
+      console.log(`[TrustPrompt/birthday_date] Keywords found: ${personalBirthdayKeywords.filter(kw => contextLower.includes(kw)).join(', ') || 'NONE'}`);
+      
+      if (hasPersonalMarker) {
+        console.log(`[TrustPrompt/birthday_date] contextFilter returning TRUE (allow) for: "${rawMatch}" due to personal birthday marker`);
         return true; // Allow it - this is explicitly a birthday
       }
       

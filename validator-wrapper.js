@@ -162,7 +162,15 @@ const TrustValidator = (() => {
    * IPv4 address.
    */
   function isIP(raw) {
-    return validator.isIP(clean(raw), 4);
+    const cleaned = clean(raw);
+    
+    // Filter out loopback addresses (127.x.x.x) for IPv4
+    const octets = cleaned.split('.');
+    if (octets.length === 4 && octets[0] === '127') {
+      return false;
+    }
+    
+    return validator.isIP(cleaned, 4);
   }
 
   /**

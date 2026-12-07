@@ -1264,7 +1264,7 @@ const TRUSTPROMPT_PATTERNS = [
     id: "ph_mobile",
     label: "Philippine Mobile Number",
     reason: "Philippine mobile numbers (09XX or +639XX format) are directly tied to a person's identity through SIM registration (RA 11934). Exposing a mobile number enables unsolicited contact, SIM-swap fraud, and social engineering attacks.",
-    regex: /\+63(?:[\s\-]?\d){10}|09\d{9}|09[\s\-]\d(?:[\s\-]?\d){9}/gi,
+    regex: /\+63[\s\-]?(?:[\s\-]?\d){10}|09[\s\-]?(?:[\s\-]?\d){9}/gi,
     risk: "moderate",
     validate: "isMobilePhone_PH",
     contextFilter: function(rawMatch, fullText, matchIndex) {
@@ -1307,7 +1307,7 @@ const TRUSTPROMPT_PATTERNS = [
       // SERIAL NUMBER MARKERS: If context contains these terms, likely a serial/product ID
       const serialMarkers = [
         /\b(serial|barcode|product code|model|sku|part number|item number|reference code)\b/i,
-        /\b(warranty|invoice|receipt|purchase|order|batch|lot)\b/,
+        /\b(warranty|invoice|receipt|purchase|batch|lot)\b/,
         /\b(printed under|under the|found on|on the box|on packaging|on label)\b/i,
       ];
 
@@ -1726,292 +1726,7 @@ const TRUSTPROMPT_PATTERNS = [
     regex: /\b(?:19|20)\d{2}[-\/\.](?:0?[1-9]|1[0-2])[-\/\.](?:0?[1-9]|[12]\d|3[01])\b|\b(?:[01]?[0-9]|1[0-2])[-\/\.](?:[0-3]?[0-9])[-\/\.](?:19|20)\d{2}\b|\b(?:[0-3]?[0-9])[-\/\.](?:[01]?[0-9]|1[0-2])[-\/\.](?:19|20)\d{2}\b|\b(?:(?:[01]?[0-9]|1[0-2])[-\/\.](?:[0-3]?[0-9]))(?![-\/\.]\d)\b|\b(?:(?:[0-3]?[0-9])[-\/\.](?:[01]?[0-9]|1[0-2]))(?![-\/\.]\d)\b|(January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\s+(?:0?[1-9]|[12]\d|3[01]),?\s+(?:19|20)\d{2}|(January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\s+(?:0?[1-9]|[12]\d|3[01])(?:\s+|$|[,\.\!\?;:\)])|(?:0?[1-9]|[12]\d|3[01])\s+(?:January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\s+(?:19|20)\d{2}|(?:0?[1-9]|[12]\d|3[01])\s+(?:January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)(?:\s+|$|[,\.\!\?;:\)])/gi,
     risk: "moderate",
     validate: null,
-    contextFilter: function(rawMatch, fullText, matchIndex) {
-      // COMPREHENSIVE BIRTHDAY DATE CONTEXT FILTER
-      // Suppresses dates that appear in non-PII contexts (documents, events, references, etc.)
-      // Allows only dates that are actual personal birthday disclosures
-      
-      console.log(`[TrustPrompt/birthday_date] contextFilter called: rawMatch="${rawMatch}", matchIndex=${matchIndex}, context around match="${fullText.substring(Math.max(0, matchIndex - 30), matchIndex + rawMatch.length + 30)}"`);
-      
-      if (!fullText || typeof fullText !== "string") {
-        console.log(`[TrustPrompt/birthday_date] No fullText, returning true`);
-        return true; // No context, allow it
-      }
-      
-      // Extract surrounding context (±150 chars before and after for analysis)
-      const contextStart = Math.max(0, matchIndex - 150);
-      const contextEnd = Math.min(fullText.length, matchIndex + rawMatch.length + 150);
-      const context = fullText.substring(contextStart, contextEnd).toLowerCase();
-      const beforeMatch = fullText.substring(matchIndex - 10, matchIndex);
-      const afterMatch = fullText.substring(matchIndex + rawMatch.length, matchIndex + rawMatch.length + 10);
-      
-      // ── PERSONAL BIRTHDAY INDICATORS (Check FIRST for month-day formats) ───────────
-      // For short date formats (month-day without year), if explicit birthday language exists,
-      // flag immediately without further context checks
-      const isShortFormat = /^\d{1,2}[-\/\.]\d{1,2}$/.test(rawMatch.trim());
-      
-      if (isShortFormat) {
-        const birthdayIndicators = [
-          /\b(my\s+birthday|birthday\s+is|i\s+was\s+born|born\s+on|born\s+in|date\s+of\s+birth|dob\s*[:=]?|birthdate\s*[:=]?)\b/i,
-          /\b(turned|turning|just\s+turned|will\s+turn|when\s+i\s+was|on\s+my\s+(?:\d+th\s+)?birthday)\b/i,
-        ];
-        
-        if (birthdayIndicators.some(p => p.test(context))) {
-          return true; // Allow it - this is explicitly a birthday
-        }
-      }
-      
-      // ── STRUCTURAL DATE CONTEXTS (Part of Reference Numbers/IDs) ────────────────────
-      
-      // Check if date is part of a dash-separated reference number
-      // Examples: "07-12-3456-789" (claim ref), "02-1234-567-1234567" (PWD ID)
-      const surroundedByDashes = /\d-/.test(beforeMatch) || /-\d/.test(afterMatch);
-      if (surroundedByDashes && !isShortFormat) {
-        return false;
-      }
-      
-      // Check if date is part of a driver's license number (Letter-DD-DD-DDDDDD)
-      const beforeContext = fullText.substring(Math.max(0, matchIndex - 20), matchIndex);
-      const afterContext = fullText.substring(matchIndex + rawMatch.length, Math.min(fullText.length, matchIndex + rawMatch.length + 20));
-      const immediateContext = beforeContext + rawMatch + afterContext;
-      
-      if (/[A-Z]\d{2}-\d{2}-\d{6}/i.test(immediateContext)) {
-        return false;
-      }
-      
-      // Check if date is part of an IPv4 address
-      if (/\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}/.test(context)) {
-        return false;
-      }
-      
-      // Check if date is part of a phone number or SSN pattern
-      if (/\d{3}[-\.]?\d{3}[-\.]?\d{4}|[0-9]{3}[-\s]?[0-9]{2}[-\s]?[0-9]{4}/.test(context)) {
-        return false;
-      }
-      
-      // ── EXPIRY & VALIDITY CONTEXTS ────────────────────────────────────────────────────
-      const expiryPatterns = [
-        /\b(expir[a-z]*|exp(?:ires?|iration|iry)|valid\s+(?:until|thru|through)|good\s+until|use\s+by|best\s+by|sell\s+by|best\s+before)\b/i,
-        /\b(exp|expiry|expn)\s*[:=]?\s*\d/i,
-        /\b(card|subscription|membership|license|permit|visa|passport|insurance|coverage|warranty)\s+(?:expir|expire|exp|valid|renewal)/i,
-        /\b(until|through|till|thru)\s+(?:the\s+)?\w+\s+\d{1,2},?\s+\d{4}/i,
-      ];
-      
-      if (expiryPatterns.some(p => p.test(context))) {
-        return false;
-      }
-      
-      // ── SHIPPING, ORDER & DELIVERY CONTEXTS ───────────────────────────────────────────
-      const shippingPatterns = [
-        /\b(order|ship|shipped|delivery|invoice|receipt|reference|sent|mailed|posted|tracked|tracking)\s+(?:on|from|date)?\s*[:\-\s]?\d{1,2}[-\/\.]\d{1,2}[-\/\.]/i,
-        /\b(shipping|order|delivery|shipment|parcel|package)\s+(?:date|reference|id|number|status)?\s*[:=]?\s*\d{1,2}[-\/\.]\d{1,2}[-\/\.]/i,
-        /\d{1,2}[-\/\.]\d{1,2}[-\/\.]\d{2,4}\s+(?:to\s+)?(?:warehouse|address|destination|recipient|customer)/i,
-        /\b(dispatched|received|arrived|in\s+transit)\s+(?:on)?\s+(?:the\s+)?(?:\w+\s+)?\d{1,2},?\s+\d{4}/i,
-      ];
-      
-      if (shippingPatterns.some(p => p.test(context))) {
-        return false;
-      }
-      
-      // ── EVENT, MEETING & SCHEDULE CONTEXTS ────────────────────────────────────────────
-      const eventPatterns = [
-        /\b(event|conference|meeting|webinar|workshop|seminar|presentation|show|concert|festival|gig|performance|rally|gathering|deadline|registration|schedule|scheduled|scheduled for)\b/i,
-        /\b(event\s+is\s+on|on\s+\d{1,2}[-\/\.]\d{1,2}[-\/\.]\d{2,4}\s+at\s+\d{1,2}(?::|\s)(?:am|pm|AM|PM))/i,
-        /\b(deadline\s+(?:for|is)|registration\s+(?:closes|deadline|ends|due)|closes?\s+on)/i,
-        /\b(opens?|starts?|begins?|ends?|closes?|happening?|scheduled?|postponed|cancelled|rescheduled)\s+(?:on|at)?\s*(?:the\s+)?\d{1,2}[-\/\.]\d{1,2}[-\/\.]\d{2,4}/i,
-        /\d{1,2}[-\/\.]\d{1,2}[-\/\.]\d{2,4}\s+(?:at\s+\d{1,2}(?::|\s)(?:am|pm|AM|PM)|and|,|time|o'clock|hours?)/i,
-        /\b(save\s+the\s+date|mark\s+your\s+calendar)\b/i,
-      ];
-      
-      if (eventPatterns.some(p => p.test(context))) {
-        return false;
-      }
-      
-      // ── CONTRACT, AGREEMENT & LEGAL DOCUMENT CONTEXTS ────────────────────────────────
-      const contractPatterns = [
-        /\b(contract|agreement|document|deed|lease|license|policy|insurance|warrant|indenture|amendment|addendum|clause|terms|conditions)\b/i,
-        /\b(signed|executed|dated|effective|commencement|termination|renewal|renew|renews|expires?|expiration|notice)\s+(?:on|date|from|until)?\s*(?:the\s+)?\w+\s+\d{1,2},?\s+\d{4}/i,
-        /\b(signed|executed|dated|effective|commencement|termination|renewal|renew|renews|expires?|expiration|notice)\s+(?:on|date|from|until)?\s*\d{1,2}[-\/\.]\d{1,2}[-\/\.]\d{2,4}/i,
-        /\b(contract|agreement|document|deed|lease|policy)\s+(?:was\s+)?(?:signed|executed|dated|effective|commencement)/i,
-        /\b(next\s+renewal|renewal\s+date|term\s+(?:begins?|ends?|expires?)|notice\s+(?:required|given|served))\b/i,
-      ];
-      
-      if (contractPatterns.some(p => p.test(context))) {
-        return false;
-      }
-      
-      // ── HISTORICAL, CURRENT & TEMPORAL REFERENCE CONTEXTS ────────────────────────────
-      const temporalPatterns = [
-        /\b(today\s+is|current\s+date|as\s+of|on\s+this\s+date|this\s+date|the\s+date\s+is|date\s+today)\b/i,
-        /\b(yesterday|today|tomorrow|last\s+(?:week|month|year|day)|next\s+(?:week|month|year|day))\b/i,
-        /\b(january|february|march|april|may|june|july|august|september|october|november|december)\s+\d{1,2},\s+\d{4}\s+(?:was|is|will\s+be)/i,
-        /\b(in\s+\d{4}|during\s+\d{4}|since\s+\d{4}|from\s+\d{4}|back\s+in|around|circa|approximately)\b/i,
-        /\b(historical|historic|historical record|past|previously|before|after|occurred|happened|took\s+place)\b/i,
-      ];
-      
-      if (temporalPatterns.some(p => p.test(context))) {
-        return false;
-      }
-      
-      // ── PUBLICATION, FILING & RECORD CONTEXTS ────────────────────────────────────────
-      const recordPatterns = [
-        /\b(published|filed|submitted|recorded|registered|created|updated|modified|last\s+modified|created\s+on)\s+(?:on|date)?\s*(?:the\s+)?(?:\w+\s+)?\d{1,2},?\s+\d{4}/i,
-        /\b(publication|filing|submission|record|registration|creation|updated|modified)\s+(?:date|on|at|in)\s*[:=]?\s*\d{1,2}[-\/\.]\d{1,2}[-\/\.]\d{2,4}/i,
-        /\b(article|post|news|press\s+release|report|bulletin|announcement)\s+(?:dated|from|on)\s+(?:the\s+)?(?:\w+\s+)?\d{1,2},?\s+\d{4}/i,
-        /\b(copyright|©|®|™)\s+\d{4}|\d{4}\s+(?:©|®|™)/i,
-      ];
-      
-      if (recordPatterns.some(p => p.test(context))) {
-        return false;
-      }
-      
-      // ── MEDICAL, APPOINTMENT & HEALTHCARE CONTEXTS ────────────────────────────────────
-      const medicalPatterns = [
-        /\b(appointment|visit|surgery|procedure|injection|vaccine|vaccination|dose|treatment|therapy|test|scan|examination|check-up|checkup)\s+(?:on|date|scheduled)?\s*(?:the\s+)?(?:\w+\s+)?\d{1,2},?\s+\d{4}/i,
-        /\b(admitted|discharged|surgery\s+date|operation\s+date|procedure\s+date)\s+(?:on|date)?\s*\d{1,2}[-\/\.]\d{1,2}[-\/\.]\d{2,4}/i,
-        /\b(patient|hospital|clinic|doctor|physician|medical)\b/i,
-      ];
-      
-      if (medicalPatterns.some(p => p.test(context))) {
-        return false;
-      }
-      
-      // ── FINANCIAL, TRANSACTION & PAYMENT CONTEXTS ─────────────────────────────────────
-      const financialPatterns = [
-        /\b(payment|paid|transaction|transfer|invoice|bill|receipt|purchase|bought|sold|charged|refund|credit|debit)\s+(?:on|date)?\s*(?:the\s+)?(?:\w+\s+)?\d{1,2},?\s+\d{4}/i,
-        /\b(invoice|payment|transaction|purchase|receipt)\s+(?:date|number|id)?\s*[:=]?\s*\d{1,2}[-\/\.]\d{1,2}[-\/\.]\d{2,4}/i,
-        /\b(balance\s+as\s+of|statement\s+date|tax\s+year|fiscal\s+year)\s+(?:\w+\s+)?\d{1,2},?\s+\d{4}/i,
-      ];
-      
-      if (financialPatterns.some(p => p.test(context))) {
-        return false;
-      }
-      
-      // ── TRAVEL, VISA & BORDER CONTEXTS ───────────────────────────────────────────────
-      const travelPatterns = [
-        /\b(flight|departure|arrival|check-in|check-out|hotel|reservation|booking|visa|entry|exit|border|customs|passport|ticket)\s+(?:on|date)?\s*(?:the\s+)?(?:\w+\s+)?\d{1,2},?\s+\d{4}/i,
-        /\b(departed|arrived|scheduled\s+for|booked\s+for|confirmed\s+for)\s+(?:the\s+)?(?:\w+\s+)?\d{1,2},?\s+\d{4}/i,
-        /\b(travel\s+date|departure\s+date|arrival\s+date|check-in\s+date|check-out\s+date)\b/i,
-      ];
-      
-      if (travelPatterns.some(p => p.test(context))) {
-        return false;
-      }
-      
-      // ── EDUCATION & ENROLLMENT CONTEXTS ──────────────────────────────────────────────
-      const educationPatterns = [
-        /\b(enrollment|enrolled|graduation|graduated|semester|term|course|class|assignment|due\s+date|deadline|started|completed)\s+(?:on|date)?\s*(?:the\s+)?(?:\w+\s+)?\d{1,2},?\s+\d{4}/i,
-        /\b(school|university|college|academy|institute|student|graduate)\s+(?:since|from|in)\s+\d{4}/i,
-      ];
-      
-      if (educationPatterns.some(p => p.test(context))) {
-        return false;
-      }
-      
-      // ── EMPLOYMENT & HR CONTEXTS ─────────────────────────────────────────────────────
-      const employmentPatterns = [
-        /\b(hired|employed|started|resigned|retired|left|joined|terminated|laid\s+off|promoted|transferred)\s+(?:on|date)?\s*(?:the\s+)?(?:\w+\s+)?\d{1,2},?\s+\d{4}/i,
-        /\b(employment\s+date|start\s+date|end\s+date|hire\s+date|retirement\s+date)\b/i,
-        /\b(worked\s+(?:since|from|until)|tenure\s+(?:since|from))\s+(?:the\s+)?(?:\w+\s+)?\d{1,2},?\s+\d{4}/i,
-      ];
-      
-      if (employmentPatterns.some(p => p.test(context))) {
-        return false;
-      }
-      
-      // ── LEGAL CASE & COURT CONTEXTS ──────────────────────────────────────────────────
-      const legalPatterns = [
-        /\b(court|case|lawsuit|trial|judgment|verdict|sentencing|hearing|plea|filing|appealed?)\s+(?:on|date)?\s*(?:the\s+)?(?:\w+\s+)?\d{1,2},?\s+\d{4}/i,
-        /\b(case\s+(?:date|number)|hearing\s+date|trial\s+date|judgment\s+date)\b/i,
-      ];
-      
-      if (legalPatterns.some(p => p.test(context))) {
-        return false;
-      }
-      
-      // ── SPORTS, COMPETITION & ENTERTAINMENT CONTEXTS ──────────────────────────────────
-      const sportsPatterns = [
-        /\b(game|match|competition|tournament|championship|playoffs?|season|race|event|performance|show|premiere|release)\s+(?:on|date)?\s*(?:the\s+)?(?:\w+\s+)?\d{1,2},?\s+\d{4}/i,
-        /\b(released?|premiered?|aired?|broadcasted?|screened?)\s+(?:on|date)?\s*(?:the\s+)?(?:\w+\s+)?\d{1,2},?\s+\d{4}/i,
-      ];
-      
-      if (sportsPatterns.some(p => p.test(context))) {
-        return false;
-      }
-      
-      // ── REAL ESTATE & PROPERTY CONTEXTS ──────────────────────────────────────────────
-      const propertyPatterns = [
-        /\b(property|real\s+estate|house|apartment|lease|rental|landlord|tenant|purchased?|sold|listing|closing|escrow)\s+(?:on|date)?\s*(?:the\s+)?(?:\w+\s+)?\d{1,2},?\s+\d{4}/i,
-        /\b(closing\s+date|purchase\s+date|sale\s+date|move-in\s+date|move-out\s+date|lease\s+(?:start|end))\b/i,
-      ];
-      
-      if (propertyPatterns.some(p => p.test(context))) {
-        return false;
-      }
-      
-      // ── PROJECT & DEADLINE CONTEXTS ──────────────────────────────────────────────────
-      const projectPatterns = [
-        /\b(project|deadline|deliverable|milestone|sprint|release|launch|deployment|scheduled|due|due\s+date)\s+(?:on|date)?\s*(?:the\s+)?(?:\w+\s+)?\d{1,2},?\s+\d{4}/i,
-        /\b(project\s+(?:start|end|completion)|launch\s+date|release\s+date|go-live\s+date)\b/i,
-      ];
-      
-      if (projectPatterns.some(p => p.test(context))) {
-        return false;
-      }
-      
-      // ── SUBSCRIPTION & SERVICE CONTEXTS ──────────────────────────────────────────────
-      const subscriptionPatterns = [
-        /\b(subscription|renew|renewal|billing\s+date|renewal\s+date|next\s+charge|recurring|auto-renew|canceled?|cancelled?|ended?)\s+(?:on|date)?\s*(?:the\s+)?(?:\w+\s+)?\d{1,2},?\s+\d{4}/i,
-        /\b(expires?|expiration\s+date|valid\s+(?:until|through))\s+(?:the\s+)?(?:\w+\s+)?\d{1,2},?\s+\d{4}/i,
-      ];
-      
-      if (subscriptionPatterns.some(p => p.test(context))) {
-        return false;
-      }
-      
-      // ── MARRIAGE, ANNIVERSARY & WEDDING CONTEXTS ─────────────────────────────────────
-      const marriagePatterns = [
-        /\b(married|marriage|wedding|anniversary|wed|spouse|husband|wife|partner|engaged?|engagement|married\s+on|got\s+married|anniversary\s+is)\b/i,
-        /\b(married|anniversary)\s+(?:on|date)?\s*(?:the\s+)?(?:\w+\s+)?\d{1,2},?\s+\d{4}/i,
-        /\b(anniversary|wedding)\s+is\s+(?:on)?(?:\s+)?(?:the\s+)?\d{1,2}[-\/\.]\d{1,2}[-\/\.]\d{2,4}/i,
-        /\b(chapel|church|wedding|ceremony|vows|bride|groom)\b/i,
-      ];
-      
-      if (marriagePatterns.some(p => p.test(context))) {
-        return false;
-      }
-      
-      // ── PERSONAL BIRTHDAY INDICATORS (Allow these to be flagged) ──────────────────────
-      // Only return true (flag as PII) if we see explicit personal birthday language
-      // Use simple substring checks for robustness
-      const personalBirthdayKeywords = [
-        'my birthday',
-        'birthday is',
-        'i was born',
-        'born on',
-        'born in',
-        'date of birth',
-        'dob',
-        'birthdate'
-      ];
-      
-      const contextLower = context.toLowerCase();
-      const hasPersonalMarker = personalBirthdayKeywords.some(kw => contextLower.includes(kw));
-      
-      console.log(`[TrustPrompt/birthday_date] Testing personal keywords in context: "${contextLower.substring(0, 100)}..."`);
-      console.log(`[TrustPrompt/birthday_date] Keywords found: ${personalBirthdayKeywords.filter(kw => contextLower.includes(kw)).join(', ') || 'NONE'}`);
-      
-      if (hasPersonalMarker) {
-        console.log(`[TrustPrompt/birthday_date] contextFilter returning TRUE (allow) for: "${rawMatch}" due to personal birthday marker`);
-        return true; // Allow it - this is explicitly a birthday
-      }
-      
-      // ── DEFAULT: SUPPRESS UNKNOWN DATES ──────────────────────────────────────────────
-      // If we can't determine the context, suppress it to avoid false positives
-      // This is conservative: dates without clear context are rarely actual birthdays
-      console.log(`[TrustPrompt/birthday_date] contextFilter returning FALSE (suppress) for: "${rawMatch}"`);
-      return false;
-    },
+    contextFilter: null,
     sanitize: (_m) => "[DATE REDACTED]"
   },
 
@@ -2752,7 +2467,7 @@ const TRUSTPROMPT_PATTERNS = [
     // Should NOT match: "my height is", "weight:", "height"
     // The contextFilter will determine if this measurement is personal or object-related
     // ★ FIXED: Only match HEIGHT units (cm, m, feet, inches), NOT weight units (kg, lbs)
-    regex: /(?:(?:my|his|her|their)\s+)?(?:height|taas)?\s*(?:is|:)?\s*(?:(\d{1,3}(?:\.\d{1,2})?)\s*(?:cm|centimeters?|m(?!\b)|meters?)|(\d{1,2})\s*(?:feet|ft|')\s*(\d{1,2})?\s*(?:inches?|in|\")?)|(?:i\s+(?:am|'m)\s+)?(\d{1,3}(?:\.\d{1,2})?)\s*(?:cm|centimeters?|m(?!\b)|meters?)/gi,
+    regex: /(?:(?:my|his|her|their)\s+)?(?:height|taas)?\s*(?:is|:)?\s*(?:(\d{1,3}(?:\.\d{1,2})?)\s*(?:cm|centimeters?|m(?![a-z])|meters?)|(\d{1,2})\s*(?:feet|ft|')\s*(\d{1,2})?\s*(?:inches?|in|\")?)|(?:i\s+(?:am|'m)\s+)?(\d{1,3}(?:\.\d{1,2})?)\s*(?:cm|centimeters?|m(?![a-z])|meters?)/gi,
     risk: "low",
     validate: null,
     sanitize: (_m) => "[HEIGHT REDACTED]",
@@ -2901,6 +2616,23 @@ const TRUSTPROMPT_PATTERNS = [
       if (ipv4Pattern.test(contextAroundMatch)) {
         console.log(`[TrustPrompt/contextFilter] height_mention suppressed: "${rawMatch}" (found inside or adjacent to IPv4 address)`);
         return false;  // SUPPRESS - this is part of an IP address, not a height
+      }
+      
+      // ★ NEW: Check for time period context - suppress measurements related to time durations
+      // This prevents "12 m" from matching in "12 months", "24 m" from "24 minutes", etc.
+      const timeContextIndicators = [
+        // Time period: "X months", "X years", "X weeks", "X days", "X hours", "X minutes", "X seconds"
+        /\d+\s*(?:months?|years?|weeks?|days?|hours?|minutes?|seconds?|secs?|mins?|hrs?)/i,
+        // Duration phrases: "every 12 months", "renews every X"
+        /(?:every|each|per)\s+\d+\s*(?:months?|years?|weeks?|days?|hours?|minutes?)/i,
+        // Contract/subscription language: "renews", "renews every", "expires in X"
+        /(?:renew|renews|renewal|expires?|expiring|contract|subscription|billing|period)\b/i,
+      ];
+      
+      const hasTimeContext = timeContextIndicators.some(m => m.test(fullContext));
+      if (hasTimeContext) {
+        console.log(`[TrustPrompt/contextFilter] height_mention suppressed: "${rawMatch}" (time period context detected, not measurement)`);
+        return false;  // SUPPRESS - this is a time duration, not a height measurement
       }
       
       if (hasIdMarker) {

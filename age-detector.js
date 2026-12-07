@@ -46,53 +46,64 @@ const TrustAgeDetector = (() => {
     return num >= minAge && num <= maxAge;
   }
 
-  /**
-   * Extract age from implicit pattern: "I'm 29" or "I'm 29, ..."
-   * Checks left context (personal marker) and right context (what follows)
-   * 
-   * @param {string} text - Full prompt text
-   * @param {number} matchOffset - Position where the pattern matched
-   * @param {string} number - The extracted number (before validation)
-   * @returns {Object|null} { number, confidence } or null if rejected
-   */
-  function extractAgeImplicit(text, matchOffset, number) {
-    if (!validateAge(number)) return null;
-    
-    // Check left context: preceded by "I'm", "I am", etc.
-    const leftStart = Math.max(0, matchOffset - 30);
-    const leftContext = text.substring(leftStart, matchOffset).toLowerCase();
-    
-    // Personal marker regex: "I'm", "I am", "I'll be" at or near the start of a sentence
-    const personalMarkerPattern = /(?:^|\s|\W)(i'?m|i am|i'?ll be)\s*$/;
-    if (!personalMarkerPattern.test(leftContext)) {
-      return null;  // Not preceded by personal marker
+    /**
+     * Extract age from implicit pattern: "I'm 29" or "I'm 29, ..."
+     * Checks left context (personal marker) and right context (what follows)
+     * 
+     * @param {string} text - Full prompt text
+     * @param {number} matchIndex - Position where the regex match starts
+     * @param {string} number - The extracted number (before validation)
+     * @param {string} fullMatch - The full matched text
+     * @returns {Object|null} { number, confidence } or null if rejected
+     */
+    function extractAgeImplicit(text, matchIndex, number, fullMatch) {
+      if (!validateAge(number)) return null;
+      
+      // Find where the number actually appears in the full match
+      // For "I'm 29", the number "29" starts at position 4 in the match
+      const numberPosInMatch = fullMatch.indexOf(number);
+      const numberIndex = matchIndex + numberPosInMatch;
+      
+      // Check left context: preceded by "I'm", "I am", etc.
+      const leftStart = Math.max(0, numberIndex - 30);
+      const leftContext = text.substring(leftStart, numberIndex).toLowerCase();
+      
+      // Personal marker regex: "I'm", "I am", "I'll be" at or near the start of a sentence
+      const personalMarkerPattern = /(?:^|\s|\W)(i'?m|i am|i'?ll be)\s*$/;
+      if (!personalMarkerPattern.test(leftContext)) {
+        return null;  // Not preceded by personal marker
+      }
+      
+      // Check right context: what follows the number?
+      const rightStart = numberIndex + number.length;
+      const rightEnd = Math.min(text.length, rightStart + 50);
+      const rightContext = text.substring(rightStart, rightEnd).toLowerCase();
+      
+      // REJECT: if followed only by a measurement unit with no comma/punctuation
+      // This catches "171 cm" but allows "36, 171 cm" (comma separates age from measurements)
+      if (/^\s+(?:cm|kg|lbs?|pounds?|g|stone|feet|inches?)\b/.test(rightContext)) {
+        return null;  // This is a measurement, not an age
+      }
+      
+      // Valid following contexts:
+      //   ", " — physical stats ("I'm 29, 171cm...")
+      //   ", " — age with other info
+      //   " and " — continuation
+      //   space + gender/descriptor — "I'm 29 male", "I'm 29 years"
+      //   punctuation — "I'm 29." or "I'm 29!"
+      //   EOL — "I'm 29" (end of line/clause)
+      const validFollowingPattern = /^(?:[,.\s;:!?]|and\s|years|male|female|m|f|$)/i;
+      
+      if (!validFollowingPattern.test(rightContext)) {
+        return null;  // Not followed by valid context
+      }
+      
+      return {
+        number,
+        confidence: 0.95,
+        pattern: 'implicit'
+      };
     }
-    
-    // Check right context: what follows the number?
-    const rightStart = matchOffset + number.length;
-    const rightEnd = Math.min(text.length, rightStart + 50);
-    const rightContext = text.substring(rightStart, rightEnd).toLowerCase();
-    
-    // Valid following contexts:
-    //   ", " — physical stats ("I'm 29, 171cm...")
-    //   ", " — age with other info
-    //   " and " — continuation
-    //   space + gender/descriptor — "I'm 29 male", "I'm 29 years"
-    //   space + "kg", "cm" — physical context
-    //   punctuation — "I'm 29." or "I'm 29!"
-    //   EOL — "I'm 29" (end of line/clause)
-    const validFollowingPattern = /^(?:[,.\s;:!?]|and\s|years|kg|cm|lbs?|pounds?|male|female|m|f|$)/i;
-    
-    if (!validFollowingPattern.test(rightContext)) {
-      return null;  // Not followed by valid context
-    }
-    
-    return {
-      number,
-      confidence: 0.95,
-      pattern: 'implicit'
-    };
-  }
 
   /**
    * Extract age from physical stats context: "I'm 29, 171cm and 70kg"
@@ -279,7 +290,7 @@ const TrustAgeDetector = (() => {
       patterns.implicitAge.lastIndex = 0;
       match = patterns.implicitAge.exec(text);
       if (match) {
-        const result = extractAgeImplicit(text, match.index, match[2]);
+        const result = extractAgeImplicit(text, match.index, match[2], match[0]);
         if (result && !shouldSuppressAgeMatch(match[0], match[2], result.pattern)) {
           return result;
         }
@@ -343,7 +354,7 @@ const TrustAgeDetector = (() => {
       // Implicit age
       patterns.implicitAge.lastIndex = 0;
       while ((match = patterns.implicitAge.exec(text)) !== null) {
-        const result = extractAgeImplicit(text, match.index, match[2]);
+        const result = extractAgeImplicit(text, match.index, match[2], match[0]);
         if (result && !shouldSuppressAgeMatch(match[0], match[2], result.pattern)) {
           results.push(result);
         }

@@ -2409,9 +2409,10 @@ const TrustGazetteer = (() => {
     // Look at next 25 characters for phone number
     const afterTrigger = text.substring(triggerEnd, triggerEnd + 25);
     
-    // Match: +63[sep]?10-digits OR 09-9-digits OR 09[sep]?10-digits  
-    // All formats: +63 998 555 0176, +639985550176, 09985550176, 09 998 555 0176, etc.
-    const phoneRegex = /^\s*:?\s*((?:\+63(?:[\s\-]?\d){10}|09\d{9}|09[\s\-]\d(?:[\s\-]?\d){9}))/i;
+    // Match: +63[sep]?10-digits OR 09[sep]?9-digits
+    // All formats: +63 998 555 0176, +639985550176, 09195550111, 0919 555 0111, 0919-555-0111, etc.
+    // Handles multiple separators (spaces/dashes) between digits
+    const phoneRegex = /^\s*:?\s*((?:\+63[\s\-]?(?:[\s\-]?\d){10}|09(?:[\s\-]?\d){9}))/i;
     const match = afterTrigger.match(phoneRegex);
     
     return match ? match[1].trim() : null;

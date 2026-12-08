@@ -24,9 +24,9 @@ Local storage and settings
 TrustPrompt does not save any data on your device. It only utilizes chrome storage local to hold the state of permission of the users if they allow or disallow TrustPrompt as an extension.
 Permissions
 TrustPrompt requests only the access it needs to work:
-•Access to chatgpt.com and claude.ai: to find the prompt box and read its text for scanning.
+•Access to chatgpt.com and claude.ai: to find the prompt box, read its text for scanning, and replace that text with the masked version when you select "Use Safe Version."
 •Side panel: to show detected items and explanations.
-•Clipboard write: to copy the masked version of your prompt when you select "Copy Safe Version." 
+•Clipboard write: to keep a copy of the masked version of your prompt when you select "Use Safe Version." 
 Your use of ChatGPT and Claude
 TrustPrompt runs on top of ChatGPT and Claude but is independent of them. It is not affiliated with, endorsed by, or sponsored by OpenAI or Anthropic. If you choose to send a prompt, including by selecting "Send Anyway," that prompt is handled under the terms and privacy policies of the platform you use. Once sent, TrustPrompt cannot retrieve or delete it, and free-tier prompts may be retained or used for model training depending on the platform's policies.
 Limitations

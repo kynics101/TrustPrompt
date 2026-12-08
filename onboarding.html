@@ -8,6 +8,9 @@
 </head>
 <body>
   <main class="card">
+    <div class="progress" id="progress" role="progressbar" aria-label="Onboarding progress" aria-valuemin="1" aria-valuemax="3" aria-valuenow="1">
+      <div class="progress-fill" id="progress-fill"></div>
+    </div>
     <button id="btn-close" type="button" class="close-btn" aria-label="Close this page" title="Close">&times;</button>
     <img class="page-logo" src="icons/icon-128.png" width="64" height="64" alt="TrustPrompt logo">
     <h1>Welcome to TrustPrompt</h1>
@@ -15,6 +18,10 @@
     <p id="step-indicator" class="step-indicator" aria-live="polite">Step 1 of 3</p>
 
     <section class="step" data-step="1">
+      <h2>What TrustPrompt is for</h2>
+      <p>It is easy to type private details into an AI chat without thinking. TrustPrompt checks your message before you send it and warns you if it finds any.</p>
+      <p><strong>Why it helps:</strong> once a message is sent, the AI service may keep it, and personal details like IDs or contact numbers could be misused if they are ever exposed. Sharing less keeps your information private.</p>
+
       <h2>What the badge colors mean</h2>
       <p>The badge appears near the prompt box.</p>
       <ul class="legend">
@@ -50,6 +57,7 @@
       <div class="study">
         <h3>If you're in the study</h3>
         <p>Use made-up details only. Do not click "Send Anyway." Just watch the badge and side panel, then answer the questionnaire. Full details are in the <a href="https://drive.google.com/file/d/1oPgcg6xiuuFTiaVDM50c76oKLaxYO5vR/view?usp=sharing">Informed Consent Form</a>.</p>
+        <p><strong>Tip:</strong> Need ideas for test prompts? Ask an AI assistant to write a few sample prompts with <em>invented</em> names, numbers, and addresses. Do not give it any of your real details, and do not use real IDs or card numbers. Then paste the sample prompts into ChatGPT or Claude to see how TrustPrompt reacts.</p>
       </div>
 
       <div class="uninstall" id="uninstall">
@@ -67,7 +75,7 @@
       <p>Questions? Please contact: Juliana Gabriella Sergio at julianagabriella.sergio.cics@ust.edu.ph · <span>
          or if you have ethical concerns, please contact: UST CICSREC at cicsrec.cics@ust.edu.ph </span>
 </p>
-      <p>Version <span id="version"></span> · Updated November 2026 </p>
+      <p>Version <span id="version"></span> · Updated December 2026 </p>
     </footer>
   </main>
   <div id="toast" class="toast" role="status" aria-live="polite">

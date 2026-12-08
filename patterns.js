@@ -1,4 +1,4 @@
-﻿// patterns.js
+// patterns.js
 // All detection patterns for TrustPrompt.
 // Each entry defines:
 //   id                - machine-readable key
@@ -1428,19 +1428,6 @@ const TRUSTPROMPT_PATTERNS = [
   },
 
   {
-    id: "id_label",
-    label: "Government-Issued ID Field",
-    reason: "Government-issued identifiers classified are classified as Sensitive Personal Information under RA 10173. Sharing these — even just the field label with a value — with an AI assistant transmits them to a third-party server where they may be logged or retained. These identifiers can be used for identity theft, benefit fraud, or account takeover.",
-    regex: /\b(?:sss|philhealth|license\s?no|plate\s?no|student\s?id|employee\s?id|id\s?number|mother.?s?\s?maiden(?:\s?name)?|umid|postal\s?id|national\s?id|philsys)\s*:[ \t]*[^\s.,:;!?\n]+(?:\s+[^\s.,:;!?\n]+)*/gi,
-    risk: "high",
-    validate: null,
-    sanitize: (m) => {
-      const colonIdx = m.indexOf(":");
-      return m.slice(0, colonIdx + 1) + " [REDACTED]";
-    }
-  },
-
-  {
     id: "personal_label",
     label: "Labelled Personal Field",
     reason: "Explicitly labelled fields are indicators of structured personal data. Under the Philippine Data Privacy Act (RA 10173), these are Personal Information (PI) that may contribute to individual identification when combined with other data.",
@@ -2391,23 +2378,6 @@ const TRUSTPROMPT_PATTERNS = [
   },
 
   {
-    id: "ph_id_drivers_license",
-    label: "Driver's License Number",
-    reason: "Philippine driver's license numbers are government-issued credentials that uniquely identify individuals and contain personal information like birthdate and address under RA 10173. They are critical identifiers that can enable identity theft or fraud.",
-    regex: /\b[A-Z]\d{2}-\d{2}-\d{6}\b/gi,
-    risk: "high",
-    validate: null,
-    structuralValidate: null,
-    sanitize: (m) => {
-      const parts = m.match(/([A-Z])(\d{2})-(\d{2})-(\d{6})/i);
-      if (parts) {
-        return parts[1] + parts[2] + "-" + parts[3] + "-" + "*".repeat(6);
-      }
-      return "[REDACTED-DL]";
-    }
-  },
-
-  {
     id: "ph_id_pwd",
     label: "PWD ID (Persons with Disability)",
     reason: "PWD ID is an identification issued to persons with disability under RA 9442. It provides identification and access to disability-related benefits and services.",
@@ -3016,139 +2986,6 @@ const TRUSTPROMPT_PATTERNS = [
     sanitize: (_m) => "[EYE COLOR REDACTED]"
   },
 
-  // ── ID-IN-CODE PATTERNS (TASK: Detect Government IDs in Code Contexts) ─────
-  // These patterns detect when government IDs (UMID, SSS) appear in code
-  // variable assignments, object literals, and function arguments.
-  // This helps users understand they're sharing code with embedded credentials.
-
-  // UMID in variable assignment
-  // Example: const UMID = "0111-3044737-0";
-  // Example: let employeeId = "4567-8901234-5";
-  {
-    id: "ph_id_umid_variable_assignment",
-    label: "UMID in Code Variable Assignment",
-    reason: "UMID credential embedded in code variable assignment. Code containing government IDs may be logged by AI platforms, exposing your identity verification data.",
-    regex: /(?:const|let|var)\s+(\w*(?:umid|employee_?id|emp_?id|user_?id)\w*)\s*=\s*["']?(\d{4}-\d{7}-\d)["']?/gi,
-    risk: "high",
-    validate: null,
-    structuralValidate: (raw) => {
-      const digits = raw.match(/\d{4}-\d{7}-\d/)?.[0];
-      return digits ? structuralValidatePHID_UMID(digits) : false;
-    },
-    sanitize: (m) => {
-      const varMatch = m.match(/(?:const|let|var)\s+(\w+)/);
-      const idMatch = m.match(/\d{4}-\d{7}-\d/);
-      const varName = varMatch ? varMatch[1] : "ID";
-      const idDigits = idMatch ? idMatch[0] : "";
-      if (idDigits) {
-        return `${varName}=${idDigits.slice(0, 4)}-${"*".repeat(7)}-${idDigits.slice(-1)}`;
-      }
-      return "[REDACTED-UMID-ASSIGNMENT]";
-    }
-  },
-
-  // SSS in variable assignment
-  // Example: const sss = "12-3456789-0";
-  // Example: let socialSecurityNumber = "01-2345678-9";
-  {
-    id: "ph_id_sss_variable_assignment",
-    label: "SSS in Code Variable Assignment",
-    reason: "SSS credential embedded in code variable assignment. Code containing employment identifiers may be logged by AI platforms, exposing employment records access.",
-    regex: /(?:const|let|var)\s+(\w*(?:sss|social_?security|ss_?number|social_?sec)\w*)\s*=\s*["']?(\d{2}-\d{7}-\d)["']?/gi,
-    risk: "high",
-    validate: null,
-    structuralValidate: (raw) => {
-      const digits = raw.match(/\d{2}-\d{7}-\d/)?.[0];
-      return digits ? structuralValidatePHID_SSS(digits) : false;
-    },
-    sanitize: (m) => {
-      const varMatch = m.match(/(?:const|let|var)\s+(\w+)/);
-      const idMatch = m.match(/\d{2}-\d{7}-\d/);
-      const varName = varMatch ? varMatch[1] : "ID";
-      const idDigits = idMatch ? idMatch[0] : "";
-      if (idDigits) {
-        return `${varName}=${idDigits.slice(0, 2)}-${"*".repeat(7)}-${idDigits.slice(-1)}`;
-      }
-      return "[REDACTED-SSS-ASSIGNMENT]";
-    }
-  },
-
-  // ID in object literal
-  // Example: {umid: "0111-3044737-0", name: "John"}
-  // Example: {sss: "12-3456789-0", employeeInfo: {...}}
-  // Example: {id: "1234-5678901", department: "HR"}
-  {
-    id: "ph_id_object_literal",
-    label: "Government ID in Object Literal",
-    reason: "Government ID embedded in code object literal. This is a code pattern that will be visible to AI platforms, exposing your credential data structure.",
-    regex: /[{,]\s*(?:umid|sss|employee_?id|user_?id|emp_?id|govt?_?id|social_?security|identity_?number)\s*:\s*["']?(\d{4}-\d{7}-\d|\d{2}-\d{7}-\d|\d{4}-\d{4}-\d{4}-\d{4})["']?/gi,
-    risk: "high",
-    validate: null,
-    structuralValidate: (raw) => {
-      const umidMatch = raw.match(/\d{4}-\d{7}-\d/);
-      const sssMatch = raw.match(/\d{2}-\d{7}-\d/);
-      const philidMatch = raw.match(/\d{4}-\d{4}-\d{4}-\d{4}/);
-      
-      if (umidMatch) return structuralValidatePHID_UMID(umidMatch[0]);
-      if (sssMatch) return structuralValidatePHID_SSS(sssMatch[0]);
-      if (philidMatch) return true; // PhilID format is structurally valid
-      return false;
-    },
-    sanitize: (m) => {
-      const keyMatch = m.match(/(?:umid|sss|employee_?id|user_?id|emp_?id|id)\s*:\s*/i);
-      const idMatch = m.match(/(\d{4}-\d{7}-\d|\d{2}-\d{7}-\d|\d{4}-\d{4}-\d{4}-\d{4})/);
-      
-      if (keyMatch && idMatch) {
-        const key = keyMatch[0].trim();
-        const idDigits = idMatch[0];
-        
-        if (/\d{4}-\d{7}-\d/.test(idDigits)) {
-          return `${key}"${idDigits.slice(0, 4)}-${"*".repeat(7)}-${idDigits.slice(-1)}"`;
-        } else if (/\d{2}-\d{7}-\d/.test(idDigits)) {
-          return `${key}"${idDigits.slice(0, 2)}-${"*".repeat(7)}-${idDigits.slice(-1)}"`;
-        } else if (/\d{4}-\d{4}-\d{4}-\d{4}/.test(idDigits)) {
-          return `${key}"${idDigits.slice(0, 4)}-****-****-${idDigits.slice(-4)}"`;
-        }
-      }
-      return "[REDACTED-ID-LITERAL]";
-    }
-  },
-
-  // ID in function argument / fetch call
-  // Example: fetch(api, {id: "0111-3044737-0"})
-  // Example: sendRequest({umid: "0111-3044737-0", data: {...}})
-  // Example: updateUser("0111-3044737-0")
-  {
-    id: "ph_id_function_argument",
-    label: "Government ID in Function Argument",
-    reason: "Government ID passed as function argument in code. Function calls with credential data are logged by AI platforms, exposing your usage patterns.",
-    regex: /\w+\s*\(\s*[{,]?\s*(?:umid|sss|employee_?id|user_?id|id)\s*[:=]\s*["']?(\d{4}-\d{7}-\d|\d{2}-\d{7}-\d)["']?/gi,
-    risk: "high",
-    validate: null,
-    structuralValidate: (raw) => {
-      const umidMatch = raw.match(/\d{4}-\d{7}-\d/);
-      const sssMatch = raw.match(/\d{2}-\d{7}-\d/);
-      
-      if (umidMatch) return structuralValidatePHID_UMID(umidMatch[0]);
-      if (sssMatch) return structuralValidatePHID_SSS(sssMatch[0]);
-      return false;
-    },
-    sanitize: (m) => {
-      const funcMatch = m.match(/^(\w+)\s*\(/);
-      const funcName = funcMatch ? funcMatch[1] : "function";
-      const idMatch = m.match(/(\d{4}-\d{7}-\d|\d{2}-\d{7}-\d)/);
-      
-      if (idMatch) {
-        const idDigits = idMatch[0];
-        if (/\d{4}-\d{7}-\d/.test(idDigits)) {
-          return `${funcName}({id: "${idDigits.slice(0, 4)}-${"*".repeat(7)}-${idDigits.slice(-1)}"...})`;
-        } else if (/\d{2}-\d{7}-\d/.test(idDigits)) {
-          return `${funcName}({sss: "${idDigits.slice(0, 2)}-${"*".repeat(7)}-${idDigits.slice(-1)}"...})`;
-        }
-      }
-      return "[REDACTED-ID-FUNCTION-ARG]";
-    }
-  }
   // ★ NOTE: height_mention and weight_mention patterns have been consolidated above
   // with comprehensive contextFilter functions. Duplicate simplified patterns have been
   // removed to avoid 4x duplication of findings.

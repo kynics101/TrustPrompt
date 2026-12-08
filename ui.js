@@ -118,42 +118,97 @@ const TrustUI = (() => {
   }
 
   // ── "Why is this flagged?" explanations ────────────────────────────────────
+  // Written for non-technical readers. Each entry has four short lines:
+  //   What we found   - plain description of the thing detected
+  //   Why it matters  - what could go wrong if it is shared
+  //   Why we flag it  - the privacy law or security guidance behind the flag
+  //   Type            - the category shown to the user
+  const DPA       = "the Philippine Data Privacy Act (RA 10173) protects personal details like this.";
+  const DPA_GOVID = "the Philippine Data Privacy Act (RA 10173) treats government-issued ID numbers as sensitive personal information.";
+  const DPA_HEALTH = "the Philippine Data Privacy Act (RA 10173) treats health information as sensitive personal information.";
+  const OWASP     = "this is a secret, not personal data. Security guidance (OWASP LLM02:2025) warns against sharing secrets with AI tools.";
+  const GOVID_WHY = "someone could use this number to pretend to be you or to open or access accounts in your name.";
+  const CONTEXT_ONLY = " On its own, this word does not identify anyone and does not add to your risk score. It only matters if personal details appear nearby.";
+
+  function why(found, matters, rule, type) {
+    return "What we found: " + found +
+         "\nWhy it matters: " + matters +
+         "\nWhy we flag it: " + rule +
+         "\nType: " + type;
+  }
+
   const WHY = {
-    credit_card:      "Matched pattern: credit/debit card number that passed a validity check.\nWhy it matters: card numbers can be used for fraud if stored or reproduced.\nRule: Personal information (RA 10173); payment card data (PCI DSS).\nCategory: Financial Information.",
-    api_key:          "Matched pattern: API key / access token format.\nWhy it matters: anyone holding it may be able to access your accounts or systems.\nRule: Credential, not personal data (OWASP LLM02:2025).\nCategory: Authentication Credentials.",
-    jwt:              "Matched pattern: JSON Web Token (login token).\nWhy it matters: it can grant access to an account until it expires.\nRule: Credential, not personal data (OWASP LLM02:2025).\nCategory: Authentication Credentials.",
-    email:            "Matched pattern: email address format.\nWhy it matters: it can be used to identify or contact you, including for phishing.\nRule: Personal information (RA 10173).\nCategory: Contact Information.",
-    ph_mobile:        "Matched pattern: Philippine mobile number format.\nWhy it matters: it can be used to identify or contact you, including for scams.\nRule: Personal information (RA 10173).\nCategory: Contact Information.",
-    phone_intl:       "Matched pattern: international phone number format.\nWhy it matters: it can be used to identify or contact you.\nRule: Personal information (RA 10173).\nCategory: Contact Information.",
-    ipv4:             "Matched pattern: IPv4 address.\nWhy it matters: network addresses can help trace a device or location.\nRule: Personal information when linkable to a person (RA 10173).\nCategory: Network Identifier.",
-    ipv6:             "Matched pattern: IPv6 address.\nWhy it matters: network addresses can help trace a device or location.\nRule: Personal information when linkable to a person (RA 10173).\nCategory: Network Identifier.",
-    mac_address:      "Matched pattern: device (MAC) address.\nWhy it matters: it is a hardware identifier that can help trace a specific device.\nRule: Personal information when linkable to a person (RA 10173).\nCategory: Network Identifier.",
-    source_code:      "Matched pattern: block of source code.\nWhy it matters: code may contain proprietary logic or hidden secrets. TrustPrompt cannot tell whether this code is sensitive.\nRule: Not personal data; may be confidential (OWASP LLM02:2025).\nCategory: Technical Data.",
-    context_label:    "Matched pattern: labeled personal field (e.g. Name:, Age:).\nWhy it matters: labeled fields usually hold details about a specific person.\nRule: Personal information (RA 10173).\nCategory: Personal Identifier.",
-    ph_address:       "Matched pattern: Philippine physical address.\nWhy it matters: it can reveal where you live or work.\nRule: Personal information (RA 10173).\nCategory: Location Data.",
-    ph_id_philid:     "Matched pattern: Philippine National ID number.\nWhy it matters: government-issued numbers can be used to verify or impersonate you.\nRule: Government-issued identifier (RA 10173, SPI).\nCategory: Government ID.",
-    ph_id_umid:       "Matched pattern: UMID (Unified Multi-Purpose ID) number.\nWhy it matters: government-issued numbers can be used to verify or impersonate you.\nRule: Government-issued identifier (RA 10173, SPI).\nCategory: Government ID.",
-    ph_id_passport:   "Matched pattern: Philippine passport number.\nWhy it matters: government-issued numbers can be used to verify or impersonate you.\nRule: Government-issued identifier (RA 10173, SPI).\nCategory: Government ID.",
-    ph_id_prc:        "Matched pattern: PRC license number.\nWhy it matters: government-issued numbers can be used to verify or impersonate you.\nRule: Government-issued identifier (RA 10173, SPI).\nCategory: Professional ID.",
-    ph_id_postal:     "Matched pattern: Postal ID number.\nWhy it matters: government-issued numbers can be used to verify or impersonate you.\nRule: Government-issued identifier (RA 10173, SPI).\nCategory: Government ID.",
-    ph_id_drivers_license: "Matched pattern: Driver's License number.\nWhy it matters: government-issued numbers can be used to verify or impersonate you, and may contain personal information like birthdate and address.\nRule: Government-issued identifier (RA 10173, SPI).\nCategory: Government ID.",
-    ph_id_pwd:        "Matched pattern: PWD ID number.\nWhy it matters: it can reveal a disability status and be used to verify or impersonate you.\nRule: Government-issued identifier (RA 10173, SPI).\nCategory: Government ID.",
-    ph_id_senior_citizen: "Matched pattern: Senior Citizen ID number.\nWhy it matters: government-issued numbers can be used to verify or impersonate you.\nRule: Government-issued identifier (RA 10173, SPI).\nCategory: Government ID.",
-    ph_id_sss:        "Matched pattern: SSS number.\nWhy it matters: it is tied to your social security and benefits records.\nRule: Government-issued identifier (RA 10173, SPI).\nCategory: Employment ID.",
-    ph_id_philhealth: "Matched pattern: PhilHealth number.\nWhy it matters: it is tied to your health insurance and medical records.\nRule: Government-issued identifier (RA 10173, SPI).\nCategory: Healthcare ID.",
-    gazetteer_medical:   "Detected a health-related term.\nWhy it matters: health details can be sensitive when tied to a person. A term alone does not identify anyone and adds no score by itself.\nRule: Health information, a sensitive category (RA 10173).\nCategory: Health Information.",
-    gazetteer_financial: "Detected a finance-related term.\nWhy it matters: money details can matter when tied to a person. A term alone does not identify anyone and adds no score by itself.\nRule: Financial context (not a listed sensitive category in RA 10173).\nCategory: Financial Information.",
-    gazetteer_nationality: "Detected a nationality term.\nWhy it matters: nationality can add to what identifies a person when combined with other details. A term alone does not identify anyone and adds no score by itself.\nRule: Nationality is a context indicator for the co-occurrence rule; it is not scored.\nCategory: Nationality.",
-    gazetteer_religion:    "Detected a religion term.\nWhy it matters: religious affiliation is sensitive when tied to a person.\nRule: Religious affiliation is sensitive under RA 10173. Scored as Low.\nCategory: Religion / Belief.",
-    trigger_person_name: "Trigger phrase matched a person's name.\nWhy it matters: names become more revealing when combined with other details.\nRule: Personal information (RA 10173).\nCategory: Personal Identifier.",
-    trigger_location:    "Trigger phrase matched a location.\nWhy it matters: specific locations can reveal where you live or work.\nRule: Personal information when specific (RA 10173).\nCategory: Location Data.",
-    location_field:      "A labeled Location field names a place.\nWhy it matters: a place name alone does not identify a person, but it can add to other details about where someone lives or works.\nRule: Shown for awareness only. Not scored.\nCategory: Location Data.",
-    trigger_health:      "Trigger phrase matched a health condition.\nWhy it matters: health details can be sensitive when tied to a person.\nRule: Health information, a sensitive category (RA 10173).\nCategory: Health Information.",
-    trigger_financial:   "Trigger phrase matched financial information.\nWhy it matters: money details can matter when tied to a person.\nRule: Financial context (not a listed sensitive category in RA 10173).\nCategory: Financial Information.",
-    trigger_age:         "Trigger phrase matched an age.\nWhy it matters: age is a small detail, but it helps identify you when combined with others.\nRule: Sensitive personal information (RA 10173, Sec. 3(l)(1)).\nCategory: Personal Identifier.",
-    trigger_dob:         "Trigger phrase matched a date of birth.\nWhy it matters: a birth date is commonly used to verify identity.\nRule: Personal information (RA 10173).\nCategory: Personal Identifier.",
+    credit_card:      why("A credit or debit card number (it passed a card-number check).", "Anyone who gets it could try to make purchases or commit fraud, especially if the AI service stores your chat.", "the Philippine Data Privacy Act (RA 10173) and the card industry standard (PCI DSS) both require card numbers to be protected.", "Financial Information"),
+    api_key:          why("An API key or access token, which works like a password for an app or service.", "Anyone who has it may be able to get into your accounts or systems without your password.", OWASP, "Login Secret"),
+    jwt:              why("A login token (JWT), which a website gives you to prove you are signed in.", "Until it expires, someone holding it could act as you on that website.", OWASP, "Login Secret"),
+    email:            why("An email address.", "It points to a real person, and it can be used to contact you or to send you phishing emails.", DPA, "Contact Information"),
+    ph_mobile:        why("A Philippine mobile phone number.", "It points to a real person, and it can be used to contact you or to send you scam calls and texts.", DPA, "Contact Information"),
+    phone_intl:       why("A phone number from outside the Philippines.", "It points to a real person and can be used to contact them.", DPA, "Contact Information"),
+    ipv4:             why("An IP address (a number that identifies a device on the internet).", "It can help someone work out which network or device is yours, and roughly where you are.", "the Philippine Data Privacy Act (RA 10173) counts it as personal information when it can be linked to a person.", "Device / Network Identifier"),
+    ipv6:             why("An IP address (a number that identifies a device on the internet).", "It can help someone work out which network or device is yours, and roughly where you are.", "the Philippine Data Privacy Act (RA 10173) counts it as personal information when it can be linked to a person.", "Device / Network Identifier"),
+    mac_address:      why("A device hardware address (MAC address), a fixed ID built into a phone, laptop or router.", "It never changes, so it can be used to recognize and track one specific device.", "the Philippine Data Privacy Act (RA 10173) counts it as personal information when it can be linked to a person.", "Device / Network Identifier"),
+    source_code:      why("A block of computer code.", "Code can contain company secrets or hidden passwords. TrustPrompt cannot tell whether this particular code is sensitive, so it asks you to check.", "this is not personal data, but it may be confidential. Security guidance (OWASP LLM02:2025) warns against sharing it.", "Technical Data"),
+    personal_label:   why("A labeled personal field, such as \"Name:\", \"Age:\" or \"Religion:\", followed by a value.", "A label like this means the text after it describes a specific person.", DPA, "Personal Details"),
+    context_label:    why("A labeled personal field, such as \"Name:\" or \"Age:\".", "A label like this means the text after it describes a specific person.", DPA, "Personal Details"),
+    ph_address:       why("A home or work address in the Philippines.", "It tells others where you live or work, which can lead to stalking, unwanted visits or scams.", DPA, "Location"),
+    ph_id_philid:     why("A Philippine National ID (PhilSys) number.", GOVID_WHY, DPA_GOVID, "Government ID"),
+    ph_id_umid:       why("A UMID (Unified Multi-Purpose ID) number.", GOVID_WHY, DPA_GOVID, "Government ID"),
+    ph_id_passport:   why("A Philippine passport number.", GOVID_WHY, DPA_GOVID, "Government ID"),
+    ph_id_prc:        why("A PRC (Professional Regulation Commission) license number.", GOVID_WHY, DPA_GOVID, "Professional ID"),
+    ph_id_postal:     why("A Postal ID number.", GOVID_WHY, DPA_GOVID, "Government ID"),
+    ph_id_pwd:        why("A PWD (Person with Disability) ID number.", "It reveals that a person has a disability, and it can be used to pretend to be you.", DPA_GOVID, "Government ID"),
+    ph_id_senior_citizen: why("A Senior Citizen ID number.", GOVID_WHY, DPA_GOVID, "Government ID"),
+    ph_id_sss:        why("An SSS (Social Security System) number.", "It is linked to your social security and benefits records, and someone could misuse it to claim benefits or loans.", DPA_GOVID, "Government / Work ID"),
+    ph_id_philhealth: why("A PhilHealth number.", "It is linked to your health insurance and medical records.", DPA_GOVID, "Government / Health ID"),
+    birthday_date:    why("A date that looks like a birthday.", "A birthdate is often used to confirm who you are, so combined with your name it can help someone steal your identity.", DPA, "Personal Details"),
+    age_value:        why("An age, such as \"25 years old\".", "Your age is a small detail, but together with your name or location it makes you easier to identify.", "the Philippine Data Privacy Act (RA 10173) lists age as sensitive personal information.", "Personal Details"),
+    blood_type_mention: why("A blood type.", "Blood type is part of your medical information.", DPA_HEALTH, "Health Information"),
+    height_mention:   why("A height measurement.", "Height describes your body, and it helps identify you when combined with other details.", DPA, "Physical Details"),
+    weight_mention:   why("A weight measurement.", "Weight describes your body, and it helps identify you when combined with other details.", DPA, "Physical Details"),
+    sex_mention:      why("A sex or gender entry, such as \"Sex: Female\".", "It is a personal detail that helps identify you when combined with your name, age or location.", DPA, "Personal Details"),
+    eye_color_mention: why("An eye color.", "It describes your physical appearance and helps identify you when combined with other details.", DPA, "Physical Details"),
+    nlp_person_name:  why("A word or phrase that looks like a person's name.", "A name points to a real person, and it becomes more revealing when other details appear nearby. TrustPrompt guesses names from how a sentence is written, so it can occasionally be wrong.", DPA, "Personal Identifier"),
+    nlp_job_title:    why("A job title or occupation.", "Your job is a clue to who you are, especially together with your name, workplace or location. It does not identify you alone.", DPA, "Work Information"),
+    nlp_organization: why("The name of an organization, such as a company, school or hospital.", "Saying where you work or study helps others narrow down who you are. It does not identify you alone.", DPA, "Work / School Information"),
+    gazetteer_medical:     why("A health-related word.", "Health details are private when they are tied to a real person." + CONTEXT_ONLY, DPA_HEALTH, "Health Information"),
+    gazetteer_financial:   why("A money-related word.", "Money details can be misused when they are tied to a real person." + CONTEXT_ONLY, "money details are sensitive in context, though the Philippine Data Privacy Act (RA 10173) does not list them as a special category.", "Financial Information"),
+    gazetteer_nationality: why("A nationality.", "Nationality helps identify a person when combined with other details. It is shown for awareness only." + CONTEXT_ONLY, "TrustPrompt only raises the risk when a nationality appears together with other personal details.", "Nationality"),
+    gazetteer_religion:    why("A religion or belief.", "Religious belief is private when it is tied to a real person.", "the Philippine Data Privacy Act (RA 10173) treats religious affiliation as sensitive personal information. It is rated Low risk here.", "Religion / Belief"),
+    gazetteer_organizations: why("The name of an organization.", "Saying where you work or study helps others narrow down who you are. It does not identify you alone.", DPA, "Work / School Information"),
+    gazetteer_medical_term:  why("A health-related word.", "Health details are private when they are tied to a real person." + CONTEXT_ONLY, DPA_HEALTH, "Health Information"),
+    gazetteer_fin_term:      why("A money-related word.", "Money details can be misused when they are tied to a real person." + CONTEXT_ONLY, "money details are sensitive in context, though the Philippine Data Privacy Act (RA 10173) does not list them as a special category.", "Financial Information"),
+    gazetteer_legal_term:    why("A legal word.", "Legal matters, such as cases or complaints, are private when they are tied to a real person." + CONTEXT_ONLY, DPA, "Legal Information"),
+    gazetteer_eye_color:     why("An eye color.", "It describes your physical appearance and helps identify you when combined with other details.", DPA, "Physical Details"),
+    gazetteer_sex_gender:    why("A word about sex or gender.", "It is a personal detail that helps identify you when combined with other details.", DPA, "Personal Details"),
+    trigger_person_name: why("A phrase like \"my name is\" followed by a name.", "A name points to a real person, and it becomes more revealing when other details appear nearby.", DPA, "Personal Identifier"),
+    trigger_location:    why("A phrase like \"I live in\" followed by a place.", "A specific place can show where you live or work.", DPA, "Location"),
+    location_field:      why("A \"Location:\" field that names a place.", "A place name alone does not identify you, but it adds to other details about where someone lives or works. Shown for awareness only and not added to your score.", "TrustPrompt highlights it so you can decide whether the place is specific enough to matter.", "Location"),
+    trigger_health:      why("A phrase where you describe a health condition.", "Health details are private when they are tied to a real person.", DPA_HEALTH, "Health Information"),
+    trigger_financial:   why("A phrase where you share income, salary or account details.", "Money details can be misused when they are tied to a real person.", "money details are sensitive in context, though the Philippine Data Privacy Act (RA 10173) does not list them as a special category.", "Financial Information"),
+    trigger_age:         why("A phrase where you state your age.", "Your age is a small detail, but together with your name or location it makes you easier to identify.", "the Philippine Data Privacy Act (RA 10173, Sec. 3(l)(1)) lists age as sensitive personal information.", "Personal Details"),
+    trigger_dob:         why("A phrase where you state your date of birth.", "A birthdate is often used to confirm who you are, so combined with your name it can help someone steal your identity.", DPA, "Personal Details"),
+    trigger_religion:    why("A phrase where you state your religion or belief.", "Religious belief is private when it is tied to a real person.", "the Philippine Data Privacy Act (RA 10173) treats religious affiliation as sensitive personal information.", "Religion / Belief"),
+    trigger_eye_color:   why("A phrase where you describe your eye color.", "It describes your physical appearance and helps identify you when combined with other details.", DPA, "Physical Details"),
+    trigger_sex_gender:  why("A phrase where you state your sex or gender.", "It is a personal detail that helps identify you when combined with other details.", DPA, "Personal Details"),
+    trigger_employer:    why("A phrase where you name your employer or workplace.", "Where you work helps others narrow down who you are.", DPA, "Work Information"),
+    trigger_phone_number: why("A phrase like \"call me at\" followed by a phone number.", "It points to a real person, and it can be used to contact you or to send you scam calls and texts.", DPA, "Contact Information"),
+    trigger_ip_address:  why("A phrase like \"my IP is\" followed by an IP address.", "An IP address can help someone work out which network or device is yours, and roughly where you are.", "the Philippine Data Privacy Act (RA 10173) counts it as personal information when it can be linked to a person.", "Device / Network Identifier"),
   };
 
+  // Used when a finding has no written explanation above. Built from the
+  // finding's own label and risk so the text is never a generic "matched a pattern".
+  function fallbackWhy(f) {
+    const label = (f && f.label) ? f.label : "this item";
+    const level = f && f.risk === "high" ? "a high chance"
+                : f && f.risk === "moderate" ? "a moderate chance"
+                : "a small chance";
+    return why(
+      "Text that looks like \"" + label + "\".",
+      "Details like this carry " + level + " of identifying you or exposing private information, especially when shared together with other details.",
+      "the Philippine Data Privacy Act (RA 10173) protects personal information, and TrustPrompt flags anything that could point to a real person.",
+      label
+    );
+  }
   // ── Utilities ──────────────────────────────────────────────────────────────
   function esc(s) {
     return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;")
@@ -340,6 +395,14 @@ const TrustUI = (() => {
     document.getElementById(ID_OVERLAY)?.remove();
   }
 
+  // Renders a "Why is this flagged?" text with the four line titles in bold.
+  // Everything after the title is escaped, so no markup from the text is trusted.
+  function formatWhy(text) {
+    return String(text).split("\n").map(line => {
+      const m = line.match(/^(What we found|Why it matters|Why we flag it|Type):\s*(.*)$/);
+      return m ? "<strong>" + esc(m[1]) + ":</strong> " + esc(m[2]) : esc(line);
+    }).join("\n");
+  }
   function buildFindingCard(f, tier) {
     const pc       = PANEL_COLORS();
     // ── Context indicators (financial / medical / nationality) ──
@@ -357,7 +420,7 @@ const TrustUI = (() => {
                    : f.risk === "moderate" ? "#f97316"
                    : "#eab308";
     const riskTag  = isContextIndicator ? contextTag : f.risk.toUpperCase();
-    const why      = WHY[f.patternId] || "Matched a known sensitive data pattern.";
+    const why      = WHY[f.patternId] || fallbackWhy(f);
     const showSafe = (tier === "high" || tier === "moderate") && !isContextIndicator;
 
     const card = document.createElement("div");
@@ -402,7 +465,7 @@ const TrustUI = (() => {
         </summary>
         <div style="margin-top:6px;padding:8px;background:${pc.whyBg};border-radius:6px;
                     color:${pc.whyText};font-size:11px;line-height:1.6;white-space:pre-line;">
-          ${esc(why)}
+          ${formatWhy(why)}
         </div>
       </details>`;
     return card;
@@ -546,16 +609,25 @@ const TrustUI = (() => {
     } else {
       if (tier === "high") {
         const btnCopy = document.createElement("button");
-        btnCopy.textContent = "Copy Safe Version";
+        btnCopy.textContent = "Use Safe Version";
         btnCopy.style.cssText = "width:100%;background:#166534;color:#fff;border:none;" +
           "border-radius:8px;padding:10px;font-size:13px;font-weight:600;" +
           "cursor:pointer;font-family:inherit;margin-bottom:8px;";
         btnCopy.addEventListener("click", () => {
           if (!safeText) return;
-          navigator.clipboard.writeText(safeText).then(() => {
-            btnCopy.textContent = "✔ Copied to clipboard!";
-            setTimeout(() => { btnCopy.textContent = "Copy Safe Version"; }, 2000);
-          });
+          // Also keep a copy on the clipboard in case the page rejects the edit.
+          if (navigator.clipboard) navigator.clipboard.writeText(safeText).catch(() => {});
+          let replaced = false;
+          if (typeof _lastOnUseSafe === "function") {
+            try { replaced = _lastOnUseSafe(safeText) === true; } catch (_) { replaced = false; }
+          }
+          if (replaced) {
+            // The message box now holds the masked text; it is rescanned automatically.
+            removePanel();
+            return;
+          }
+          btnCopy.textContent = "✔ Copied to clipboard! (paste it to replace)";
+          setTimeout(() => { btnCopy.textContent = "Use Safe Version"; }, 2500);
         });
         footer.appendChild(btnCopy);
       }
@@ -589,7 +661,7 @@ const TrustUI = (() => {
     // NOTE: build the legend as a real DOM node and append it.
     // Using `footer.innerHTML += ...` here would re-parse the footer's markup
     // and destroy the click listeners already attached to the buttons above,
-    // which previously made Copy Safe Version / Send Anyway do nothing.
+    // which previously made Use Safe Version / Send Anyway do nothing.
     const legend = document.createElement("div");
     legend.style.cssText = `margin-top:10px;padding-top:8px;border-top:1px solid ${pc.legendBorder};`;
     legend.innerHTML = `
@@ -614,14 +686,16 @@ const TrustUI = (() => {
   let _lastFindings    = null;
   let _lastSafeText    = null;
   let _lastOnSendAnyway = null;
+  let _lastOnUseSafe    = null;
 
-  function update(riskLevel, findings, safeText, inputEl, _composerEl, onSendAnyway) {
+  function update(riskLevel, findings, safeText, inputEl, _composerEl, onSendAnyway, onUseSafe) {
     _currentInputEl   = inputEl;
     _currentComposer  = inputEl;
     _lastRiskLevel    = riskLevel;
     _lastFindings     = findings;
     _lastSafeText     = safeText;
     _lastOnSendAnyway = onSendAnyway;
+    _lastOnUseSafe    = onUseSafe;
 
     setBadge(riskLevel, inputEl);
 

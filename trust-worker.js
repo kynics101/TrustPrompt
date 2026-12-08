@@ -107,7 +107,6 @@ const BASE_SCORES = {
   credit_card:      10,
   jwt:              10,
   api_key:          10,
-  id_label:         10,
 
   // ── Philippine Government IDs (all score 10) ────────────────────────────
   ph_id_philid:              10,  // PhilID (PSA National ID)
@@ -153,7 +152,6 @@ const ENTITY_TIER = {
   credit_card:      "critical",
   jwt:              "critical",
   api_key:          "critical",
-  id_label:         "critical",
 
   // ── Philippine Government IDs (all critical tier) ────────────────────────
   ph_id_philid:              "critical",  // PhilID (PSA National ID)
@@ -199,7 +197,6 @@ const RULE2_TRIGGER_IDS = new Set([
   "ph_address",
   "birthday_date", "trigger_dob",
   "credit_card",
-  "id_label",
 ]);
 function isRule2TriggerEntity(patternId) {
   return RULE2_TRIGGER_IDS.has(patternId) || /^ph_id_/.test(patternId);

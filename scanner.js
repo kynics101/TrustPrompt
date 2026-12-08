@@ -1068,7 +1068,6 @@ const TrustScanner = (() => {
     credit_card:      10,
     jwt:              10,
     api_key:          10,
-    id_label:         10,
 
     // ── Philippine Government IDs — all score 10 (Table 10) ──────────────
     // NOTE: pattern IDs below must match the `id` fields defined in patterns.js.
@@ -1079,7 +1078,6 @@ const TrustScanner = (() => {
     ph_id_prc:                 10,  // PRC (Professional Regulation Commission)
     ph_id_philhealth:          10,  // PhilHealth (Health Insurance)
     ph_id_postal:              10,  // Postal ID (PHLPost)
-    ph_id_drivers_license:     10,  // Driver's License Number
     ph_id_pwd:                 10,  // PWD ID (Persons with Disability)
     ph_id_senior_citizen:      10,  // Digital National Senior Citizen ID
 
@@ -1130,7 +1128,6 @@ const TrustScanner = (() => {
     credit_card:      "critical",
     jwt:              "critical",
     api_key:          "critical",
-    id_label:         "critical",
 
     ph_id_philid:              "critical",
     ph_id_passport:            "critical",
@@ -1139,7 +1136,6 @@ const TrustScanner = (() => {
     ph_id_prc:                 "critical",
     ph_id_philhealth:          "critical",
     ph_id_postal:              "critical",
-    ph_id_drivers_license:     "critical",
     ph_id_pwd:                 "critical",
     ph_id_senior_citizen:      "critical",
 
@@ -1200,7 +1196,6 @@ const TrustScanner = (() => {
     "ph_address",
     "birthday_date", "trigger_dob",
     "credit_card",
-    "id_label",
   ]);
   // Personal Name findings. Only these set the Moderate floor in Rule 2 clause 1.
   const PERSONAL_NAME_IDS = new Set(["nlp_person_name", "trigger_person_name"]);
@@ -2131,7 +2126,7 @@ const TrustScanner = (() => {
       'height_mention', 'weight_mention',  // ★ Physical characteristics - critical PII under RA 10173
       // Philippine Government IDs (all CRITICAL tier)
       'ph_id_philid', 'ph_id_umid', 'ph_id_passport', 'ph_id_prc', 
-      'ph_id_philhealth', 'ph_id_postal', 'ph_id_drivers_license', 
+      'ph_id_philhealth', 'ph_id_postal', 
       'ph_id_pwd', 'ph_id_senior_citizen', 'ph_id_sss'
     ];
     
@@ -4480,6 +4475,33 @@ const TrustScanner = (() => {
         }
       }
 
+      // ── Same information, two detectors: keep the specific finding ─────────
+      // A wrapper finding (labeled field or trigger phrase) that covers the same
+      // text as a specific finding is dropped, so one disclosure produces one
+      // card and is scored once. Same approach as the UMID/SSS rule below.
+      //   trigger_age                      -> age_value
+      //   trigger_dob                      -> birthday_date
+      //   trigger_phone_number             -> ph_mobile / phone_intl (same digits)
+      //   trigger_ip_address               -> ipv4 / ipv6
+      {
+        const norm = s => String(s).trim().toLowerCase();
+        const digits = s => String(s).replace(/\D/g, "");
+        const overlaps = (a, b) => a && b && (a.includes(b) || b.includes(a));
+        const specificIds =
+            f.patternId === 'trigger_age'           ? (id => id === 'age_value')
+          : f.patternId === 'trigger_dob'           ? (id => id === 'birthday_date')
+          : f.patternId === 'trigger_phone_number'  ? (id => id === 'ph_mobile' || id === 'phone_intl')
+          : f.patternId === 'trigger_ip_address'    ? (id => id === 'ipv4' || id === 'ipv6')
+          : null;
+        if (specificIds) {
+          const isPhone = f.patternId === 'trigger_phone_number';
+          const mine = isPhone ? digits(f.rawMatch) : norm(f.rawMatch);
+          const covered = result.some(other =>
+            other !== f && specificIds(other.patternId) &&
+            overlaps(mine, isPhone ? digits(other.rawMatch) : norm(other.rawMatch)));
+          if (covered) return false;
+        }
+      }
       if (f.patternId === 'ph_id_sss') {
         const sssMatch = f.rawMatch.trim();
         const hasUmidParent = result.some(
@@ -4578,10 +4600,6 @@ const TrustScanner = (() => {
     const idPatternsInCode = {
       'ph_id_umid': 'UMID (Unified Multi-Purpose ID)',
       'ph_id_sss': 'SSS (Social Security System)',
-      'ph_id_umid_variable_assignment': 'UMID in Code Variable Assignment',
-      'ph_id_sss_variable_assignment': 'SSS in Code Variable Assignment',
-      'ph_id_object_literal': 'Government ID in Object Literal',
-      'ph_id_function_argument': 'Government ID in Function Argument',
       'ph_id_passport': 'Philippine Passport',
       'ph_id_prc': 'PRC (Professional Regulation Commission)',
       'ph_id_philhealth': 'PhilHealth (Health Insurance)',
@@ -4594,17 +4612,9 @@ const TrustScanner = (() => {
       const isStandaloneIDPattern = 
         (f.patternId === 'ph_id_umid' || 
          f.patternId === 'ph_id_sss' || 
-         f.patternId === 'ph_id_gsis' ||
          f.patternId === 'ph_id_passport' ||
          f.patternId === 'ph_id_prc' ||
-         f.patternId === 'ph_id_tin' ||
-         f.patternId === 'ph_id_drivers_license' ||
-         f.patternId === 'ph_id_voters' ||
-         f.patternId === 'ph_id_philhealth' ||
-         f.patternId === 'ph_id_pagibig' ||
-         f.patternId === 'ph_id_psa_certificate' ||
-         f.patternId === 'ph_id_police_clearance' ||
-         f.patternId === 'ph_id_barangay_clearance');
+         f.patternId === 'ph_id_philhealth');
 
       // If this is a standalone ID found alongside code, mark it as "[Source Code]"
       if (isStandaloneIDPattern) {
@@ -5730,14 +5740,6 @@ const TrustScanner = (() => {
                 patternId = 'ph_id_philid';
                 label = 'PhilID (National ID)';
                 sanitizeFunc = (m) => `XXXX-XXXX-XXXX-${m.slice(-4)}`;
-              } else if (/\d{3}-\d{3}-\d{3}/.test(matchText)) {
-                patternId = 'ph_id_tin';
-                label = 'TIN (Tax ID)';
-                sanitizeFunc = (m) => `***-***-${m.slice(-3)}`;
-              } else if (/\d{1,3}-\d{2}-\d{6,7}/.test(matchText)) {
-                patternId = 'ph_id_drivers_license';
-                label = "Driver's License";
-                sanitizeFunc = (m) => `[REDACTED-DL]`;
               }
             } else if (category === 'api_keys') {
               patternId = 'api_key';

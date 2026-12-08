@@ -90,7 +90,7 @@ function renderFindings(findings, riskLevel) {
   }
 
   emptyState.style.display = "none";
-  // Copy Safe Version is only available for high risk, not moderate
+  // Use Safe Version is only available for high risk, not moderate
   const isHigh = riskLevel === "high";
   btnCopySafe.style.display = isHigh ? "block" : "none";
   btnCopySafe.disabled      = !isHigh;
@@ -165,9 +165,19 @@ document.getElementById("btn-close-panel").addEventListener("click", () => {
 btnCopySafe.addEventListener("click", () => {
   if (!lastFindings.length) return;
   const safeText = buildSafeText(lastRawText, lastFindings);
-  navigator.clipboard.writeText(safeText).then(() => {
-    btnCopySafe.textContent = "✅ Copied!";
-    setTimeout(() => { btnCopySafe.textContent = "📋 Copy Safe Version"; }, 2000);
+  // Keep a copy on the clipboard in case the page rejects the edit.
+  navigator.clipboard.writeText(safeText).catch(() => {});
+  // Ask the page to replace the prompt in its message box with the masked text.
+  chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+    const done = (replaced) => {
+      btnCopySafe.textContent = replaced ? "✅ Replaced in message box" : "✅ Copied! Paste to replace";
+      setTimeout(() => { btnCopySafe.textContent = "📋 Use Safe Version"; }, 2500);
+    };
+    if (!tabs[0]?.id) { done(false); return; }
+    chrome.tabs.sendMessage(tabs[0].id, { type: "USE_SAFE_VERSION", safeText }, (resp) => {
+      void chrome.runtime.lastError;  // no listener on this page: the clipboard copy still worked
+      done(resp?.ok === true);
+    });
   });
 });
 

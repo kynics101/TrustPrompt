@@ -303,7 +303,7 @@ const TP_CLAUDE = (() => {
   function applyResult(result, rawText) {
     const { findings, riskLevel } = result;
     const safeText   = buildSafeText(rawText, findings);
-    TrustUI.update(riskLevel, findings, safeText, promptBox, getComposerWrapper(), sendAnyway);
+    TrustUI.update(riskLevel, findings, safeText, promptBox, getComposerWrapper(), sendAnyway, useSafeVersion);
     
     // Send message to background script, with error handling for invalidated contexts
     try {
@@ -314,6 +314,62 @@ const TP_CLAUDE = (() => {
     }
   }
 
+  // ── USE SAFE VERSION ───────────────────────────────────────────────────────
+  // Called by the "Use Safe Version" button. Replaces the whole prompt in the
+  // message box with the masked text. Typing the text in through the browser's
+  // editing command makes the page's editor treat it as user input, so the
+  // normal input listener fires and the new text is rescanned automatically.
+  // Returns true when the box now holds the safe text.
+  function useSafeVersion(safeText) {
+    const done = replacePromptText(safeText);
+    showToast(done
+      ? "Your message was replaced with the safe version. Sensitive details are masked."
+      : "Couldn't edit the message box. The safe version was copied, so paste it to replace your message.",
+      done ? "success" : undefined);
+    return done;
+  }
+
+  function replacePromptText(safeText) {
+    if (!promptBox || !safeText) return false;
+    makePromptBoxEditable();
+    promptBox.focus();
+
+    const same = () => extractText(promptBox).replace(/\s+/g, " ").trim() ===
+                       safeText.replace(/\s+/g, " ").trim();
+
+    if (promptBox.tagName === "TEXTAREA") {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set;
+      setter.call(promptBox, safeText);
+      promptBox.dispatchEvent(new Event("input", { bubbles: true }));
+      return same();
+    }
+
+    // Rich-text box: the composer text reads "\n\n" between paragraphs, but one
+    // "\n" is enough to start a new paragraph when typing it in.
+    const typed = safeText.replace(/\n{2,}/g, "\n");
+    const sel   = window.getSelection();
+    const range = document.createRange();
+    range.selectNodeContents(promptBox);
+    sel.removeAllRanges();
+    sel.addRange(range);
+
+    let ok = false;
+    try { ok = document.execCommand("insertText", false, typed); } catch (_) { ok = false; }
+    if (ok && same()) return true;
+
+    // Fallback: simulate a paste of plain text over the selection.
+    try {
+      const sel2 = window.getSelection();
+      const r2   = document.createRange();
+      r2.selectNodeContents(promptBox);
+      sel2.removeAllRanges();
+      sel2.addRange(r2);
+      const dt = new DataTransfer();
+      dt.setData("text/plain", typed);
+      promptBox.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+    } catch (_) { /* fall through to the check below */ }
+    return same();
+  }
   // ── SEND ANYWAY ────────────────────────────────────────────────────────────
   // Submit the user's original prompt immediately, exactly like the native send
   // button. Clears the submission gate, unlocks the prompt box (Claude makes it
@@ -490,7 +546,11 @@ const TP_CLAUDE = (() => {
     }
   }
 
-  function showToast(message) {
+  // variant "success" = light green toast with a progress line that shows when it will close.
+  // Any other value keeps the original orange toast.
+  function showToast(message, variant) {
+    const success  = variant === "success";
+    const duration = success ? 4000 : 3000;
     // Remove any existing toast
     const existing = document.getElementById("tp-submit-toast");
     if (existing) existing.remove();
@@ -502,10 +562,11 @@ const TP_CLAUDE = (() => {
       "bottom:20px !important;" +
       "left:50% !important;" +
       "transform:translateX(-50%) !important;" +
-      "background:#f97316 !important;" +
+      "background:" + (success ? "#15803d" : "#f97316") + " !important;" +
       "color:#fff !important;" +
+      "overflow:hidden !important;" +
       "padding:12px 20px !important;" +
-      "border-radius:8px !important;" +
+      "border-radius:12px !important;" +
       "font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif !important;" +
       "font-size:13px !important;" +
       "font-weight:500 !important;" +
@@ -535,13 +596,37 @@ const TP_CLAUDE = (() => {
     }
 
     toast.textContent = message;
+
+    if (success) {
+      // Easier to read on dark pages: outline, slightly larger bold text, short pop-up entrance.
+      toast.style.setProperty("border", "1px solid #4ade80", "important");
+      toast.style.setProperty("font-size", "14px", "important");
+      toast.style.setProperty("font-weight", "600", "important");
+      toast.style.setProperty("animation", "tp-popIn 0.35s cubic-bezier(0.34, 1.56, 0.64, 1) both", "important");
+      if (!document.getElementById("tp-toast-progress-styles")) {
+        const ps = document.createElement("style");
+        ps.id = "tp-toast-progress-styles";
+        ps.textContent = "@keyframes tp-toastProgress { from { width: 100%; } to { width: 0%; } } " +
+          "@keyframes tp-popIn { 0% { opacity: 0; transform: translateX(-50%) translateY(16px) scale(0.92); } " +
+          "100% { opacity: 1; transform: translateX(-50%) translateY(0) scale(1); } }";
+        document.head.appendChild(ps);
+      }
+      const line = document.createElement("div");
+      line.setAttribute("style",
+        "position:absolute !important;left:0 !important;bottom:0 !important;height:3px !important;" +
+        "background:#86efac !important;width:100% !important;" +
+        "animation:tp-toastProgress " + duration + "ms linear forwards !important;"
+      );
+      toast.appendChild(line);
+    }
+
     document.body.appendChild(toast);
     console.log("[TP/claude] Toast shown:", message);
 
     // Auto-remove after 3 seconds
     setTimeout(() => {
       if (toast.parentElement) toast.remove();
-    }, 3000);
+    }, duration);
   }
 
   function handleSubmitAttempt(e) {
@@ -790,10 +875,15 @@ const TP_CLAUDE = (() => {
   // ── SEND_ANYWAY from side panel ───────────────────────────────────────────
   // The extension side panel also offers a "Send Anyway" button; honor it by
   // performing the same immediate submit as the in-page panel button.
-  chrome.runtime.onMessage.addListener((message) => {
+  chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (message && message.type === "SEND_ANYWAY") {
       console.log("[TP/claude] SEND_ANYWAY received from side panel");
       sendAnyway();
+    }
+    // The side panel's Use Safe Version button sends the masked text to put in the box.
+    if (message && message.type === "USE_SAFE_VERSION" && typeof message.safeText === "string") {
+      console.log("[TP/claude] USE_SAFE_VERSION received from side panel");
+      sendResponse({ ok: useSafeVersion(message.safeText) });
     }
   });
 

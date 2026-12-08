@@ -4,10 +4,14 @@
 
 (function () {
   const TOTAL_STEPS = 3;
+  // Progress line width (percent) for steps 1, 2 and 3. Step 3 stops at 85 until a choice is made.
+  const PROGRESS_BY_STEP = [33, 66, 85];
   let current = 1;
 
   const steps     = Array.from(document.querySelectorAll(".step"));
   const indicator = document.getElementById("step-indicator");
+  const progress     = document.getElementById("progress");
+  const progressFill = document.getElementById("progress-fill");
   const btnBack   = document.getElementById("btn-back");
   const btnNext   = document.getElementById("btn-next");
   const btnAllow  = document.getElementById("btn-allow");
@@ -20,6 +24,9 @@
     current = Math.min(Math.max(n, 1), TOTAL_STEPS);
     steps.forEach((s) => { s.hidden = Number(s.dataset.step) !== current; });
     indicator.textContent = `Step ${current} of ${TOTAL_STEPS}`;
+    // The line stops short on step 3 and only fills once the user has decided.
+    progressFill.style.width = `${PROGRESS_BY_STEP[current - 1]}%`;
+    progress.setAttribute("aria-valuenow", String(current));
     btnBack.hidden = current === 1;
     btnNext.hidden = current === TOTAL_STEPS;
     window.scrollTo(0, 0);
@@ -69,6 +76,7 @@
 
   async function saveChoice(status) {
     await TrustPromptConsent.setConsent(status);
+    progressFill.style.width = "100%";  // the decision is made, so the line is complete
     if (status === "allowed") {
       result.textContent = "TrustPrompt is on. If ChatGPT or Claude is already open, refresh that page to see it working. Otherwise, open it now. This page will be closing now.";
       startCountdown(AUTO_CLOSE_SECONDS);

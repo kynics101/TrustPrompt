@@ -255,6 +255,10 @@ function validateIPv4(raw) {
     if (num < 0 || num > 255) return false;
   }
   
+  // Filter out loopback addresses (127.x.x.x)
+  const firstOctet = parseInt(octets[0], 10);
+  if (firstOctet === 127) return false;
+  
   return true;
 }
 

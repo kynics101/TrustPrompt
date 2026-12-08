@@ -114,6 +114,10 @@ const TrustValidatorWorker = (() => {
     const clean  = raw.trim();
     const octets = clean.split(".");
     if (octets.length !== 4) return false;
+    
+    // Filter out loopback addresses (127.x.x.x)
+    if (octets[0] === "127") return false;
+    
     return octets.every(o => {
       const n = Number(o);
       return /^\d{1,3}$/.test(o) && n >= 0 && n <= 255;

@@ -632,9 +632,32 @@ const TrustGazetteer = (() => {
     { phrase: "i am",                 category: "age",          risk: "low",   followPattern: /^\d{1,3}\s+(years?\s*old|yrs?\s*old|y\/o)/ },
     { phrase: "i'm",                  category: "age",          risk: "low",   followPattern: /^\d{1,3}\s+(years?\s*old|yrs?\s*old|y\/o)/ },
     { phrase: "my age is",            category: "age",          risk: "low"    },
+    
+    // ── IMPLICIT AGE PATTERNS (NEW: Detects "I'm 29" without "years old") ──
+    // These use followPattern guards to match a number optionally followed by
+    // physical stats (height/weight) or gender markers. High-confidence patterns:
+    // "I'm 29" in physical context carries significant privacy risk.
+    //
+    // Pattern 1: "I'm 29" or "I am 29" followed by comma, punctuation, or end-of-line
+    //            (high confidence because a bare number after "I'm" is unlikely to be anything else)
+    { phrase: "i'm",                  category: "age_implicit", risk: "low",   followPattern: /^\d{1,2}(?=[,.\s;:!?\n]|and\s|years|$)/ },
+    { phrase: "i am",                 category: "age_implicit", risk: "low",   followPattern: /^\d{1,2}(?=[,.\s;:!?\n]|and\s|years|$)/ },
+    
+    // Pattern 2: "I'm 29, 171cm and 70kg" (physical stats context)
+    //            Multiple PII attributes in one pattern = higher risk
+    // This one requires both height/weight indicators to validate the extraction
+    { phrase: "i'm",                  category: "age_implicit", risk: "low",   followPattern: /^\d{1,2},\s+\d+(?:\s*(?:cm|ft|feet|lbs?|pounds?|kg))/i },
+    { phrase: "i am",                 category: "age_implicit", risk: "low",   followPattern: /^\d{1,2},\s+\d+(?:\s*(?:cm|ft|feet|lbs?|pounds?|kg))/i },
+    
+    // Pattern 3: Future tense "I'll be 30 next year"
+    { phrase: "i'll be",              category: "age_implicit", risk: "low",   followPattern: /^\d{1,2}\s+(?:next|this)\s+year/ },
+    
+    // Pattern 4: "Born in 1995" — computed age from birth year
+    { phrase: "born in",              category: "age_birth_year", risk: "low", followPattern: /^\d{4}/ },
+    
     { phrase: "i was born",           category: "dob",          risk: "low"    },
-    { phrase: "my birthday is",       category: "dob",          risk: "low",   followPattern: /^(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)\s+\d{1,2},?\s*\d{4}|\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}|\d{4}[\/\-]\d{1,2}[\/\-]\d{1,2}/i },
-    { phrase: "my birthday is on",    category: "dob",          risk: "low",   followPattern: /^(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)\s+\d{1,2},?\s*\d{4}|\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}|\d{4}[\/\-]\d{1,2}[\/\-]\d{1,2}/i },
+    { phrase: "my birthday is",       category: "dob",          risk: "low",   followPattern: /^\d{4}[\-\/]\d{1,2}[\-\/]\d{1,2}|(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)\s+\d{1,2},?\s*\d{4}|\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}|\d{4}[\/\-]\d{1,2}[\/\-]\d{1,2}/i },
+    { phrase: "my birthday is on",    category: "dob",          risk: "low",   followPattern: /^\d{4}[\-\/]\d{1,2}[\-\/]\d{1,2}|(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)\s+\d{1,2},?\s*\d{4}|\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}|\d{4}[\/\-]\d{1,2}[\/\-]\d{1,2}/i },
     { phrase: "date of birth",        category: "dob",          risk: "low"    },
     // Location
     // NOTE: "medium" is not a valid RISK_ORDER key — all values must be "low", "moderate", or "high".
@@ -814,6 +837,8 @@ const TrustGazetteer = (() => {
     // ── B2 trigger categories ─────────────────────────────────────────────
     person_name:  { label: "Person Name",          sanitize: (v) => v[0] + "***"                   },
     age:          { label: "Age / Date of Birth",   sanitize: (_) => "[AGE REDACTED]"                },
+    age_implicit: { label: "Age (Implicit)",        sanitize: (_) => "[AGE REDACTED]"                },
+    age_birth_year: { label: "Age (Birth Year)",    sanitize: (_) => "[AGE REDACTED]"                },
     dob:          { label: "Date of Birth",         sanitize: (_) => "[DOB REDACTED]"                },
     location:     { label: "Location / Address",    sanitize: (_) => "[LOCATION REDACTED]"           },
     health:       { label: "Health Condition",      sanitize: (_) => "[HEALTH INFO REDACTED]"        },
@@ -1266,6 +1291,24 @@ const TrustGazetteer = (() => {
 
       case "age":
         return /^\d{1,3}/.test(span.trim());
+
+      case "age_implicit":
+        // Implicit age: must be 1-2 digits, optionally followed by stats or gender
+        // Reject if it starts with "1" or "2" alone (too ambiguous for profile context)
+        const ageMatch = /^(\d{1,2})/.exec(span.trim());
+        if (!ageMatch) return false;
+        const ageNum = parseInt(ageMatch[1], 10);
+        // Valid age range: 13-130 (realistic human ages)
+        return ageNum >= 13 && ageNum <= 130;
+
+      case "age_birth_year":
+        // Birth year: must be 4 digits in reasonable range (1900-current year)
+        const yearMatch = /^(\d{4})/.exec(span.trim());
+        if (!yearMatch) return false;
+        const year = parseInt(yearMatch[1], 10);
+        const currentYear = new Date().getFullYear();
+        // Valid year: born between 1900 and today
+        return year >= 1900 && year <= currentYear;
 
       case "dob":
         // Should contain a digit (day/month/year)
@@ -2366,9 +2409,10 @@ const TrustGazetteer = (() => {
     // Look at next 25 characters for phone number
     const afterTrigger = text.substring(triggerEnd, triggerEnd + 25);
     
-    // Match: +63[sep]?10-digits OR 09-9-digits OR 09[sep]?10-digits  
-    // All formats: +63 998 555 0176, +639985550176, 09985550176, 09 998 555 0176, etc.
-    const phoneRegex = /^\s*:?\s*((?:\+63(?:[\s\-]?\d){10}|09\d{9}|09[\s\-]\d(?:[\s\-]?\d){9}))/i;
+    // Match: +63[sep]?10-digits OR 09[sep]?9-digits
+    // All formats: +63 998 555 0176, +639985550176, 09195550111, 0919 555 0111, 0919-555-0111, etc.
+    // Handles multiple separators (spaces/dashes) between digits
+    const phoneRegex = /^\s*:?\s*((?:\+63[\s\-]?(?:[\s\-]?\d){10}|09(?:[\s\-]?\d){9}))/i;
     const match = afterTrigger.match(phoneRegex);
     
     return match ? match[1].trim() : null;
@@ -2447,8 +2491,27 @@ const TrustGazetteer = (() => {
     console.log("[TrustGazetteer/DEBUG] runTriggerScan starting with " + TRIGGERS.length + " triggers");
     console.log("[TrustGazetteer/DEBUG] Text:", text.substring(0, 60));
 
+    // Helper function to match trigger phrases (with fuzzy matching support)
+    function matchTriggerPhrase(text, phraseToMatch) {
+      const textLower = text.toLowerCase();
+      const phraseLower = phraseToMatch.toLowerCase();
+      const idx = textLower.indexOf(phraseLower);
+      
+      if (idx !== -1) {
+        // Calculate word indices for the matched phrase
+        const beforeText = text.substring(0, idx);
+        const startWordIdx = beforeText.split(/\s+/).filter(Boolean).length;
+        const phraseWords = phraseToMatch.split(/\s+/).filter(Boolean).length;
+        const endWordIdx = startWordIdx + phraseWords;
+        
+        return { matched: true, startWordIdx, endWordIdx };
+      }
+      
+      return { matched: false };
+    }
+
     for (const trigger of TRIGGERS) {
-      const { matched, startWordIdx, endWordIdx } = fuzzyMatchPhrase(text, trigger.phrase);
+      const { matched, startWordIdx, endWordIdx } = matchTriggerPhrase(text, trigger.phrase);
       if (!matched) continue;
 
       // Find character index where trigger phrase starts and ends

@@ -1264,7 +1264,7 @@ const TRUSTPROMPT_PATTERNS = [
     id: "ph_mobile",
     label: "Philippine Mobile Number",
     reason: "Philippine mobile numbers (09XX or +639XX format) are directly tied to a person's identity through SIM registration (RA 11934). Exposing a mobile number enables unsolicited contact, SIM-swap fraud, and social engineering attacks.",
-    regex: /\+63(?:[\s\-]?\d){10}|09\d{9}|09[\s\-]\d(?:[\s\-]?\d){9}/gi,
+    regex: /\+63[\s\-]?(?:[\s\-]?\d){10}|09[\s\-]?(?:[\s\-]?\d){9}/gi,
     risk: "moderate",
     validate: "isMobilePhone_PH",
     contextFilter: function(rawMatch, fullText, matchIndex) {
@@ -1307,7 +1307,7 @@ const TRUSTPROMPT_PATTERNS = [
       // SERIAL NUMBER MARKERS: If context contains these terms, likely a serial/product ID
       const serialMarkers = [
         /\b(serial|barcode|product code|model|sku|part number|item number|reference code)\b/i,
-        /\b(warranty|invoice|receipt|purchase|order|batch|lot)\b/,
+        /\b(warranty|invoice|receipt|purchase|batch|lot)\b/,
         /\b(printed under|under the|found on|on the box|on packaging|on label)\b/i,
       ];
 
@@ -1713,272 +1713,7 @@ const TRUSTPROMPT_PATTERNS = [
     regex: /\b(?:19|20)\d{2}[-\/\.](?:0?[1-9]|1[0-2])[-\/\.](?:0?[1-9]|[12]\d|3[01])\b|\b(?:[01]?[0-9]|1[0-2])[-\/\.](?:[0-3]?[0-9])[-\/\.](?:19|20)\d{2}\b|\b(?:[0-3]?[0-9])[-\/\.](?:[01]?[0-9]|1[0-2])[-\/\.](?:19|20)\d{2}\b|\b(?:(?:[01]?[0-9]|1[0-2])[-\/\.](?:[0-3]?[0-9]))(?![-\/\.]\d)\b|\b(?:(?:[0-3]?[0-9])[-\/\.](?:[01]?[0-9]|1[0-2]))(?![-\/\.]\d)\b|(January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\s+(?:0?[1-9]|[12]\d|3[01]),?\s+(?:19|20)\d{2}|(January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\s+(?:0?[1-9]|[12]\d|3[01])(?:\s+|$|[,\.\!\?;:\)])|(?:0?[1-9]|[12]\d|3[01])\s+(?:January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\s+(?:19|20)\d{2}|(?:0?[1-9]|[12]\d|3[01])\s+(?:January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)(?:\s+|$|[,\.\!\?;:\)])/gi,
     risk: "moderate",
     validate: null,
-    contextFilter: function(rawMatch, fullText, matchIndex) {
-      // COMPREHENSIVE BIRTHDAY DATE CONTEXT FILTER
-      // Suppresses dates that appear in non-PII contexts (documents, events, references, etc.)
-      // Allows only dates that are actual personal birthday disclosures
-      
-      if (!fullText || typeof fullText !== "string") return true; // No context, allow it
-      
-      // Extract surrounding context (±150 chars before and after for analysis)
-      const contextStart = Math.max(0, matchIndex - 150);
-      const contextEnd = Math.min(fullText.length, matchIndex + rawMatch.length + 150);
-      const context = fullText.substring(contextStart, contextEnd).toLowerCase();
-      const beforeMatch = fullText.substring(matchIndex - 10, matchIndex);
-      const afterMatch = fullText.substring(matchIndex + rawMatch.length, matchIndex + rawMatch.length + 10);
-      
-      // ── PERSONAL BIRTHDAY INDICATORS (Check FIRST for month-day formats) ───────────
-      // For short date formats (month-day without year), if explicit birthday language exists,
-      // flag immediately without further context checks
-      const isShortFormat = /^\d{1,2}[-\/\.]\d{1,2}$/.test(rawMatch.trim());
-      
-      if (isShortFormat) {
-        const birthdayIndicators = [
-          /\b(my\s+birthday|birthday\s+is|i\s+was\s+born|born\s+on|born\s+in|date\s+of\s+birth|dob\s*[:=]?|birthdate\s*[:=]?)\b/i,
-          /\b(turned|turning|just\s+turned|will\s+turn|when\s+i\s+was|on\s+my\s+(?:\d+th\s+)?birthday)\b/i,
-        ];
-        
-        if (birthdayIndicators.some(p => p.test(context))) {
-          return true; // Allow it - this is explicitly a birthday
-        }
-      }
-      
-      // ── STRUCTURAL DATE CONTEXTS (Part of Reference Numbers/IDs) ────────────────────
-      
-      // Check if date is part of a dash-separated reference number
-      // Examples: "07-12-3456-789" (claim ref), "02-1234-567-1234567" (PWD ID)
-      const surroundedByDashes = /\d-/.test(beforeMatch) || /-\d/.test(afterMatch);
-      if (surroundedByDashes && !isShortFormat) {
-        return false;
-      }
-      
-      // Check if date is part of a driver's license number (Letter-DD-DD-DDDDDD)
-      const beforeContext = fullText.substring(Math.max(0, matchIndex - 20), matchIndex);
-      const afterContext = fullText.substring(matchIndex + rawMatch.length, Math.min(fullText.length, matchIndex + rawMatch.length + 20));
-      const immediateContext = beforeContext + rawMatch + afterContext;
-      
-      if (/[A-Z]\d{2}-\d{2}-\d{6}/i.test(immediateContext)) {
-        return false;
-      }
-      
-      // Check if date is part of an IPv4 address
-      if (/\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}/.test(context)) {
-        return false;
-      }
-      
-      // Check if date is part of a phone number or SSN pattern
-      if (/\d{3}[-\.]?\d{3}[-\.]?\d{4}|[0-9]{3}[-\s]?[0-9]{2}[-\s]?[0-9]{4}/.test(context)) {
-        return false;
-      }
-      
-      // ── EXPIRY & VALIDITY CONTEXTS ────────────────────────────────────────────────────
-      const expiryPatterns = [
-        /\b(expir[a-z]*|exp(?:ires?|iration|iry)|valid\s+(?:until|thru|through)|good\s+until|use\s+by|best\s+by|sell\s+by|best\s+before)\b/i,
-        /\b(exp|expiry|expn)\s*[:=]?\s*\d/i,
-        /\b(card|subscription|membership|license|permit|visa|passport|insurance|coverage|warranty)\s+(?:expir|expire|exp|valid|renewal)/i,
-        /\b(until|through|till|thru)\s+(?:the\s+)?\w+\s+\d{1,2},?\s+\d{4}/i,
-      ];
-      
-      if (expiryPatterns.some(p => p.test(context))) {
-        return false;
-      }
-      
-      // ── SHIPPING, ORDER & DELIVERY CONTEXTS ───────────────────────────────────────────
-      const shippingPatterns = [
-        /\b(order|ship|shipped|delivery|invoice|receipt|reference|sent|mailed|posted|tracked|tracking)\s+(?:on|from|date)?\s*[:\-\s]?\d{1,2}[-\/\.]\d{1,2}[-\/\.]/i,
-        /\b(shipping|order|delivery|shipment|parcel|package)\s+(?:date|reference|id|number|status)?\s*[:=]?\s*\d{1,2}[-\/\.]\d{1,2}[-\/\.]/i,
-        /\d{1,2}[-\/\.]\d{1,2}[-\/\.]\d{2,4}\s+(?:to\s+)?(?:warehouse|address|destination|recipient|customer)/i,
-        /\b(dispatched|received|arrived|in\s+transit)\s+(?:on)?\s+(?:the\s+)?(?:\w+\s+)?\d{1,2},?\s+\d{4}/i,
-      ];
-      
-      if (shippingPatterns.some(p => p.test(context))) {
-        return false;
-      }
-      
-      // ── EVENT, MEETING & SCHEDULE CONTEXTS ────────────────────────────────────────────
-      const eventPatterns = [
-        /\b(event|conference|meeting|webinar|workshop|seminar|presentation|show|concert|festival|gig|performance|rally|gathering|deadline|registration|schedule|scheduled|scheduled for)\b/i,
-        /\b(event\s+is\s+on|on\s+\d{1,2}[-\/\.]\d{1,2}[-\/\.]\d{2,4}\s+at\s+\d{1,2}(?::|\s)(?:am|pm|AM|PM))/i,
-        /\b(deadline\s+(?:for|is)|registration\s+(?:closes|deadline|ends|due)|closes?\s+on)/i,
-        /\b(opens?|starts?|begins?|ends?|closes?|happening?|scheduled?|postponed|cancelled|rescheduled)\s+(?:on|at)?\s*(?:the\s+)?\d{1,2}[-\/\.]\d{1,2}[-\/\.]\d{2,4}/i,
-        /\d{1,2}[-\/\.]\d{1,2}[-\/\.]\d{2,4}\s+(?:at\s+\d{1,2}(?::|\s)(?:am|pm|AM|PM)|and|,|time|o'clock|hours?)/i,
-        /\b(save\s+the\s+date|mark\s+your\s+calendar)\b/i,
-      ];
-      
-      if (eventPatterns.some(p => p.test(context))) {
-        return false;
-      }
-      
-      // ── CONTRACT, AGREEMENT & LEGAL DOCUMENT CONTEXTS ────────────────────────────────
-      const contractPatterns = [
-        /\b(contract|agreement|document|deed|lease|license|policy|insurance|warrant|indenture|amendment|addendum|clause|terms|conditions)\b/i,
-        /\b(signed|executed|dated|effective|commencement|termination|renewal|renew|renews|expires?|expiration|notice)\s+(?:on|date|from|until)?\s*(?:the\s+)?\w+\s+\d{1,2},?\s+\d{4}/i,
-        /\b(signed|executed|dated|effective|commencement|termination|renewal|renew|renews|expires?|expiration|notice)\s+(?:on|date|from|until)?\s*\d{1,2}[-\/\.]\d{1,2}[-\/\.]\d{2,4}/i,
-        /\b(contract|agreement|document|deed|lease|policy)\s+(?:was\s+)?(?:signed|executed|dated|effective|commencement)/i,
-        /\b(next\s+renewal|renewal\s+date|term\s+(?:begins?|ends?|expires?)|notice\s+(?:required|given|served))\b/i,
-      ];
-      
-      if (contractPatterns.some(p => p.test(context))) {
-        return false;
-      }
-      
-      // ── HISTORICAL, CURRENT & TEMPORAL REFERENCE CONTEXTS ────────────────────────────
-      const temporalPatterns = [
-        /\b(today\s+is|current\s+date|as\s+of|on\s+this\s+date|this\s+date|the\s+date\s+is|date\s+today)\b/i,
-        /\b(yesterday|today|tomorrow|last\s+(?:week|month|year|day)|next\s+(?:week|month|year|day))\b/i,
-        /\b(january|february|march|april|may|june|july|august|september|october|november|december)\s+\d{1,2},\s+\d{4}\s+(?:was|is|will\s+be)/i,
-        /\b(in\s+\d{4}|during\s+\d{4}|since\s+\d{4}|from\s+\d{4}|back\s+in|around|circa|approximately)\b/i,
-        /\b(historical|historic|historical record|past|previously|before|after|occurred|happened|took\s+place)\b/i,
-      ];
-      
-      if (temporalPatterns.some(p => p.test(context))) {
-        return false;
-      }
-      
-      // ── PUBLICATION, FILING & RECORD CONTEXTS ────────────────────────────────────────
-      const recordPatterns = [
-        /\b(published|filed|submitted|recorded|registered|created|updated|modified|last\s+modified|created\s+on)\s+(?:on|date)?\s*(?:the\s+)?(?:\w+\s+)?\d{1,2},?\s+\d{4}/i,
-        /\b(publication|filing|submission|record|registration|creation|updated|modified)\s+(?:date|on|at|in)\s*[:=]?\s*\d{1,2}[-\/\.]\d{1,2}[-\/\.]\d{2,4}/i,
-        /\b(article|post|news|press\s+release|report|bulletin|announcement)\s+(?:dated|from|on)\s+(?:the\s+)?(?:\w+\s+)?\d{1,2},?\s+\d{4}/i,
-        /\b(copyright|©|®|™)\s+\d{4}|\d{4}\s+(?:©|®|™)/i,
-      ];
-      
-      if (recordPatterns.some(p => p.test(context))) {
-        return false;
-      }
-      
-      // ── MEDICAL, APPOINTMENT & HEALTHCARE CONTEXTS ────────────────────────────────────
-      const medicalPatterns = [
-        /\b(appointment|visit|surgery|procedure|injection|vaccine|vaccination|dose|treatment|therapy|test|scan|examination|check-up|checkup)\s+(?:on|date|scheduled)?\s*(?:the\s+)?(?:\w+\s+)?\d{1,2},?\s+\d{4}/i,
-        /\b(admitted|discharged|surgery\s+date|operation\s+date|procedure\s+date)\s+(?:on|date)?\s*\d{1,2}[-\/\.]\d{1,2}[-\/\.]\d{2,4}/i,
-        /\b(patient|hospital|clinic|doctor|physician|medical)\b/i,
-      ];
-      
-      if (medicalPatterns.some(p => p.test(context))) {
-        return false;
-      }
-      
-      // ── FINANCIAL, TRANSACTION & PAYMENT CONTEXTS ─────────────────────────────────────
-      const financialPatterns = [
-        /\b(payment|paid|transaction|transfer|invoice|bill|receipt|purchase|bought|sold|charged|refund|credit|debit)\s+(?:on|date)?\s*(?:the\s+)?(?:\w+\s+)?\d{1,2},?\s+\d{4}/i,
-        /\b(invoice|payment|transaction|purchase|receipt)\s+(?:date|number|id)?\s*[:=]?\s*\d{1,2}[-\/\.]\d{1,2}[-\/\.]\d{2,4}/i,
-        /\b(balance\s+as\s+of|statement\s+date|tax\s+year|fiscal\s+year)\s+(?:\w+\s+)?\d{1,2},?\s+\d{4}/i,
-      ];
-      
-      if (financialPatterns.some(p => p.test(context))) {
-        return false;
-      }
-      
-      // ── TRAVEL, VISA & BORDER CONTEXTS ───────────────────────────────────────────────
-      const travelPatterns = [
-        /\b(flight|departure|arrival|check-in|check-out|hotel|reservation|booking|visa|entry|exit|border|customs|passport|ticket)\s+(?:on|date)?\s*(?:the\s+)?(?:\w+\s+)?\d{1,2},?\s+\d{4}/i,
-        /\b(departed|arrived|scheduled\s+for|booked\s+for|confirmed\s+for)\s+(?:the\s+)?(?:\w+\s+)?\d{1,2},?\s+\d{4}/i,
-        /\b(travel\s+date|departure\s+date|arrival\s+date|check-in\s+date|check-out\s+date)\b/i,
-      ];
-      
-      if (travelPatterns.some(p => p.test(context))) {
-        return false;
-      }
-      
-      // ── EDUCATION & ENROLLMENT CONTEXTS ──────────────────────────────────────────────
-      const educationPatterns = [
-        /\b(enrollment|enrolled|graduation|graduated|semester|term|course|class|assignment|due\s+date|deadline|started|completed)\s+(?:on|date)?\s*(?:the\s+)?(?:\w+\s+)?\d{1,2},?\s+\d{4}/i,
-        /\b(school|university|college|academy|institute|student|graduate)\s+(?:since|from|in)\s+\d{4}/i,
-      ];
-      
-      if (educationPatterns.some(p => p.test(context))) {
-        return false;
-      }
-      
-      // ── EMPLOYMENT & HR CONTEXTS ─────────────────────────────────────────────────────
-      const employmentPatterns = [
-        /\b(hired|employed|started|resigned|retired|left|joined|terminated|laid\s+off|promoted|transferred)\s+(?:on|date)?\s*(?:the\s+)?(?:\w+\s+)?\d{1,2},?\s+\d{4}/i,
-        /\b(employment\s+date|start\s+date|end\s+date|hire\s+date|retirement\s+date)\b/i,
-        /\b(worked\s+(?:since|from|until)|tenure\s+(?:since|from))\s+(?:the\s+)?(?:\w+\s+)?\d{1,2},?\s+\d{4}/i,
-      ];
-      
-      if (employmentPatterns.some(p => p.test(context))) {
-        return false;
-      }
-      
-      // ── LEGAL CASE & COURT CONTEXTS ──────────────────────────────────────────────────
-      const legalPatterns = [
-        /\b(court|case|lawsuit|trial|judgment|verdict|sentencing|hearing|plea|filing|appealed?)\s+(?:on|date)?\s*(?:the\s+)?(?:\w+\s+)?\d{1,2},?\s+\d{4}/i,
-        /\b(case\s+(?:date|number)|hearing\s+date|trial\s+date|judgment\s+date)\b/i,
-      ];
-      
-      if (legalPatterns.some(p => p.test(context))) {
-        return false;
-      }
-      
-      // ── SPORTS, COMPETITION & ENTERTAINMENT CONTEXTS ──────────────────────────────────
-      const sportsPatterns = [
-        /\b(game|match|competition|tournament|championship|playoffs?|season|race|event|performance|show|premiere|release)\s+(?:on|date)?\s*(?:the\s+)?(?:\w+\s+)?\d{1,2},?\s+\d{4}/i,
-        /\b(released?|premiered?|aired?|broadcasted?|screened?)\s+(?:on|date)?\s*(?:the\s+)?(?:\w+\s+)?\d{1,2},?\s+\d{4}/i,
-      ];
-      
-      if (sportsPatterns.some(p => p.test(context))) {
-        return false;
-      }
-      
-      // ── REAL ESTATE & PROPERTY CONTEXTS ──────────────────────────────────────────────
-      const propertyPatterns = [
-        /\b(property|real\s+estate|house|apartment|lease|rental|landlord|tenant|purchased?|sold|listing|closing|escrow)\s+(?:on|date)?\s*(?:the\s+)?(?:\w+\s+)?\d{1,2},?\s+\d{4}/i,
-        /\b(closing\s+date|purchase\s+date|sale\s+date|move-in\s+date|move-out\s+date|lease\s+(?:start|end))\b/i,
-      ];
-      
-      if (propertyPatterns.some(p => p.test(context))) {
-        return false;
-      }
-      
-      // ── PROJECT & DEADLINE CONTEXTS ──────────────────────────────────────────────────
-      const projectPatterns = [
-        /\b(project|deadline|deliverable|milestone|sprint|release|launch|deployment|scheduled|due|due\s+date)\s+(?:on|date)?\s*(?:the\s+)?(?:\w+\s+)?\d{1,2},?\s+\d{4}/i,
-        /\b(project\s+(?:start|end|completion)|launch\s+date|release\s+date|go-live\s+date)\b/i,
-      ];
-      
-      if (projectPatterns.some(p => p.test(context))) {
-        return false;
-      }
-      
-      // ── SUBSCRIPTION & SERVICE CONTEXTS ──────────────────────────────────────────────
-      const subscriptionPatterns = [
-        /\b(subscription|renew|renewal|billing\s+date|renewal\s+date|next\s+charge|recurring|auto-renew|canceled?|cancelled?|ended?)\s+(?:on|date)?\s*(?:the\s+)?(?:\w+\s+)?\d{1,2},?\s+\d{4}/i,
-        /\b(expires?|expiration\s+date|valid\s+(?:until|through))\s+(?:the\s+)?(?:\w+\s+)?\d{1,2},?\s+\d{4}/i,
-      ];
-      
-      if (subscriptionPatterns.some(p => p.test(context))) {
-        return false;
-      }
-      
-      // ── MARRIAGE, ANNIVERSARY & WEDDING CONTEXTS ─────────────────────────────────────
-      const marriagePatterns = [
-        /\b(married|marriage|wedding|anniversary|wed|spouse|husband|wife|partner|engaged?|engagement|married\s+on|got\s+married|anniversary\s+is)\b/i,
-        /\b(married|anniversary)\s+(?:on|date)?\s*(?:the\s+)?(?:\w+\s+)?\d{1,2},?\s+\d{4}/i,
-        /\b(anniversary|wedding)\s+is\s+(?:on)?(?:\s+)?(?:the\s+)?\d{1,2}[-\/\.]\d{1,2}[-\/\.]\d{2,4}/i,
-        /\b(chapel|church|wedding|ceremony|vows|bride|groom)\b/i,
-      ];
-      
-      if (marriagePatterns.some(p => p.test(context))) {
-        return false;
-      }
-      
-      // ── PERSONAL BIRTHDAY INDICATORS (Allow these to be flagged) ──────────────────────
-      // Only return true (flag as PII) if we see explicit personal birthday language
-      const birthdayIndicators = [
-        /\b(my\s+birthday|birthday\s+is|i\s+was\s+born|born\s+on|born\s+in|date\s+of\s+birth|dob\s*[:=]?|birthdate\s*[:=]?)\b/i,
-        /\b(turned|turning|just\s+turned|will\s+turn|when\s+i\s+was|on\s+my\s+(?:\d+th\s+)?birthday)\b/i,
-      ];
-      
-      if (birthdayIndicators.some(p => p.test(context))) {
-        return true; // Allow it - this is explicitly a birthday
-      }
-      
-      // ── DEFAULT: SUPPRESS UNKNOWN DATES ──────────────────────────────────────────────
-      // If we can't determine the context, suppress it to avoid false positives
-      // This is conservative: dates without clear context are rarely actual birthdays
-      return false;
-    },
+    contextFilter: null,
     sanitize: (_m) => "[DATE REDACTED]"
   },
 
@@ -1986,16 +1721,17 @@ const TRUSTPROMPT_PATTERNS = [
     id: "age_value",
     label: "Age (Numeric or Text Format)",
     reason: "Age is classified as personal demographic information under RA 10173. When combined with other identifiers like name, location, or birth date, age enables targeted fraud, discrimination, and identity-based attacks. Age can be inferred from birth dates or stated directly in text.",
-    // REQUIREMENT: Suffix MANDATORY to prevent false positives on work duration
-    // Only match when age is explicitly stated with "old", "y/o", "yrs old", etc.
+    // Match age in multiple formats:
     // Will NOT match: "20 years", "25 years" (these are work/education durations)
-    // WILL match: "20 years old", "25 y/o", "34 yrs old", "age: 30"
+    // WILL match: "age: 30", "I'm 29", "I am 25", "30 years old", "25 y/o", etc.
     // Regex breakdown:
     // Alt 1: age|edad with optional suffix (e.g., "age: 30" or "edad = 25 years old")
     // Alt 2: number + years/yrs + REQUIRED "old" suffix (e.g., "30 years old", "25 yrs old")
     // Alt 3: number + y/o or y.o. (e.g., "30 y/o")
-    // Alt 4: tagalog "taong gulang" or "tg" (with word boundaries to prevent matching "tg" inside words like "mortgage")
-    regex: /(?:age|edad)\s*[:=]\s*(\d{1,3})(?:\s+(?:years?|yrs?)\s+old)?|(\d{1,3}\s+(?:years?|yrs?)\s+old)|(\d{1,3}\s+(?:y\/o|y\.o\.))|(?:taong\s+gulang|\btg\b)/gi,
+    // Alt 4: "I'm" or "I am" followed by age (e.g., "I'm 29", "I am 25")
+    // Alt 5: "my age is" followed by number (e.g., "my age is 29")
+    // Alt 6: tagalog "taong gulang" or "tg" (with word boundaries to prevent matching "tg" inside words like "mortgage")
+    regex: /(?:age|edad)\s*[:=]\s*(\d{1,3})(?:\s+(?:years?|yrs?)\s+old)?|(\d{1,3}\s+(?:years?|yrs?)\s+old)|(\d{1,3}\s+(?:y\/o|y\.o\.))|(?:i'm|i\s+am)\s+(\d{1,3})(?:\s+(?:years?|yrs?)\s+old)?|(?:my\s+age\s+(?:is|:)\s+(\d{1,3}))|(?:taong\s+gulang|\btg\b)/gi,
     risk: "low",
     validate: null,
     contextFilter: function(rawMatch, fullText, matchIndex) {
@@ -2048,6 +1784,18 @@ const TRUSTPROMPT_PATTERNS = [
       }
       
       return true;  // ALLOW: Likely personal age disclosure (default to flagging)
+    },
+    postProcess: (finding) => {
+      let match = finding.rawMatch;
+      // Extract just the numeric age value
+      // "I'm 29" -> "29"
+      // "age: 30" -> "30"
+      // "30 years old" -> "30"
+      const numberMatch = match.match(/(\d{1,3})/);
+      if (numberMatch) {
+        match = numberMatch[1];
+      }
+      return { ...finding, rawMatch: match };
     },
     sanitize: (_m) => "[AGE REDACTED]"
   },
@@ -2559,7 +2307,12 @@ const TRUSTPROMPT_PATTERNS = [
     id: "blood_type_mention",
     label: "Blood Type Mention",
     reason: "Blood type is personal health information under RA 10173 and is considered sensitive medical data.",
-    regex: /\b(?:AB|[ABO])\s*[+-](?![A-Za-z0-9])|\b(?:AB|[ABO])\s+(?:positive|negative|pos|neg)\b/gi,
+    // Enhanced regex to catch standard formats and common typos:
+    // 1. Standard: AB+, O-, A positive, B negative
+    // 2. Common typos: positve, positiv, negitive, negativ, posititv, etc.
+    // 3. Informal: pos, neg, posi, nega, posit, negat
+    // Uses character classes with optional letters to match variations
+    regex: /\b(?:AB|[ABO])\s*[+-](?![A-Za-z0-9])|\b(?:AB|[ABO])\s+(?:positive|posit(?:i)?ve|posit(?:ive)?|pos(?:itive)?|pos(?:i)?tiv[e]?|pos[it]v?e?|positive|pos[it]|neg(?:a)?tive|negat(?:i)?ve|negit(?:i)?ve|neg(?:ative)?|neg[it]v?e?|neg[it])\b/gi,
     risk: "low",
     validate: null,
     sanitize: (m) => {
@@ -2605,19 +2358,23 @@ const TRUSTPROMPT_PATTERNS = [
       
       // MEDICAL/HEALTHCARE Context (PERSONAL) - ALLOW these
       // When used in medical records, doctor's notes, personal health discussions
+      // Includes: donation intent, blood donation, transfusion, medical screening
       const medicalPersonalContextMarkers = [
         /\b(?:my|patient|donor|i)\s+.*?(?:blood\s*type|rh\s*factor|rh|blood\s*group|blood\s+type)\b/i,
-        /\b(?:blood\s*type|rh\s*factor|rh|blood\s*group)\b.*?\b(?:doctor|physician|clinic|hospital|medical|health|screening|confirmed|diagnosis|test|exam)\b/i,
-        /\b(?:doctor|physician|clinic|hospital|medical\s+(?:record|test|screening|exam)|health|screening|confirmed|diagnosis)\b.*?(?:blood\s*type|rh\s*factor|rh|blood\s*group)\b/i,
+        /\b(?:blood\s*type|rh\s*factor|rh|blood\s*group)\b.*?\b(?:doctor|physician|clinic|hospital|medical|health|screening|confirmed|diagnosis|test|exam|donate|donation)\b/i,
+        /\b(?:doctor|physician|clinic|hospital|medical\s+(?:record|test|screening|exam)|health|screening|confirmed|diagnosis|donate|donation)\b.*?(?:blood\s*type|rh\s*factor|rh|blood\s*group)\b/i,
         /\b(?:transfusion|compatible|recipient|donation|donate|screen|screening)\b.*?\b(?:blood|type|rh)\b/i,
         /\bpatient\s+(?:blood\s*type|rh|blood\s*group)/i,  // Simple "patient blood type" pattern
+        /\b(?:want|need|able|eligible|can)\s+(?:to\s+)?(?:donate|give|donate\s+blood)/i,  // Personal donation intent
       ];
       
       // EDUCATIONAL Context - SUPPRESS these (general information, not PII)
       // CRITICAL: Check ONLY in closeContext (±50 chars), not fullContext
       // This prevents "explain" appearing elsewhere from suppressing legitimate blood type mentions in leaked records
+      // NOTE: Removed "donate" from this list (too broad, suppresses personal donation intent)
+      //       Personal health context (donation intent, blood donation) should be ALLOWED
       const educationalContextMarkers = [
-        /\b(?:educational|educational\s+post|health\s+(?:post|article|drive|campaign|information)|health\s+(?:care\s+)?(?:post|article)|community\s+health|public\s+health|general\s+information|facts?|explain|why|valuable|universal\s+donor|donate|donor\s+compatibility)\b/i,
+        /\b(?:educational|educational\s+post|health\s+(?:post|article|drive|campaign|information)|health\s+(?:care\s+)?(?:post|article)|community\s+health|public\s+health|general\s+information|facts?|explain|why|valuable|universal\s+donor|donor\s+compatibility)\b/i,
         /\b(?:explain|explain\s+why|understand|learn|teach|guide|post|article|blog|information|facts?|reason)\b.*?\b(?:blood|type|rh)\b/i,
         /\b(?:blood|type|rh)\b.*?\b(?:valuable|universal|compatible|important|why|reason|explain|post|article|information|facts?|general|important)\b/i,
         /\b(?:without.*?(?:personal|anyone's|any\s+(?:one|individual)|specific|names?))\b/i,
@@ -2680,28 +2437,27 @@ const TRUSTPROMPT_PATTERNS = [
     // Should NOT match: "my height is", "weight:", "height"
     // The contextFilter will determine if this measurement is personal or object-related
     // ★ FIXED: Only match HEIGHT units (cm, m, feet, inches), NOT weight units (kg, lbs)
-    regex: /(?:(?:my|his|her|their)\s+)?(?:height|taas)?\s*(?:is|:)?\s*(?:(\d{1,3}(?:\.\d{1,2})?)\s*(?:cm|centimeters?|m(?!\b)|meters?)|(\d{1,2})\s*(?:feet|ft|')\s*(\d{1,2})?\s*(?:inches?|in|\")?)|(?:i\s+(?:am|'m)\s+)?(\d{1,3}(?:\.\d{1,2})?)\s*(?:cm|centimeters?|m(?!\b)|meters?)/gi,
+    regex: /(?:(?:my|his|her|their)\s+)?(?:height|taas)?\s*(?:is|:)?\s*(?:(\d{1,3}(?:\.\d{1,2})?)\s*(?:cm|centimeters?|m(?![a-z])|meters?)|(\d{1,2})\s*(?:feet|ft|')\s*(\d{1,2})?\s*(?:inches?|in|\")?)|(?:i\s+(?:am|'m)\s+)?(\d{1,3}(?:\.\d{1,2})?)\s*(?:cm|centimeters?|m(?![a-z])|meters?)/gi,
     risk: "low",
     validate: null,
     sanitize: (_m) => "[HEIGHT REDACTED]",
-    // ★ POST-PROCESS: Extract only the measurement number + unit, discard prefix
-    // So "my height is 168 cm" becomes just "168 cm"
-    // So "I am 5'10\" tall" becomes just "5'10\""
+    // ★ POST-PROCESS: Extract only the numeric value WITH unit
+    // So "my height is 168 cm" becomes "168 cm"
+    // So "I am 5'10\" tall" becomes "5'10\"" or similar
     postProcess: (finding) => {
       let match = finding.rawMatch;
-      // Remove any preceding non-numeric text (my, his, her, height, is, :, etc.)
-      // Keep only: number + unit combinations
+      // Extract the numeric values WITH unit
       
-      // Pattern 1: "X.XX cm/m/meters" (height units only)
+      // Pattern 1: "X.XX cm/m/meters" (height units only) - keep the number and unit
       let extracted = match.match(/(\d+(?:\.\d+)?)\s*(?:cm|centimeters?|m(?!\b)|meters?)/i);
       if (extracted) {
-        match = extracted[0].trim();
-      }
-      
-      // Pattern 2: "X'Y\"" (feet-inches format)
-      extracted = match.match(/(\d+)\s*(?:feet|ft|')\s*(\d+)?\s*(?:inches?|in|")?/i);
-      if (extracted) {
-        match = extracted[0].trim();
+        match = extracted[0]; // Use full match (number + unit)
+      } else {
+        // Pattern 2: "X'Y\"" (feet-inches format) - keep the full format
+        extracted = match.match(/(\d+)\s*(?:feet|ft|')\s*(?:(\d+))?\s*(?:inches?|in|\")?/i);
+        if (extracted) {
+          match = extracted[0]; // Use full match with units
+        }
       }
       
       return { ...finding, rawMatch: match };
@@ -2763,20 +2519,39 @@ const TRUSTPROMPT_PATTERNS = [
         // Direct personal statements (user/family)
         /\b(i\s+(?:am|'m)|my|me|myself)\b.*?(?:height|tall|cm|m|feet|ft|inches?)/i,
         /\b(height|tall)\b.*?(?:is|:)?\s*(?:my|mine|i|me)\b/i,
-        // ★ NEW: Any person reference (not limited to user/family)
-        // "someone", "a person", "the athlete", "each person", etc.
-        /\b(?:person|man|woman|boy|girl|child|adult|someone|anybody|he|she|them|they|individual)\b.*?(?:height|tall|cm|m|feet|ft|inches?)/i,
+        // Any person reference (not limited to user/family)
+        /\b(?:person|man|woman|boy|girl|child|adult|someone|anybody|he|she|them|they|individual|human|people)\b.{0,40}(?:height|tall|cm|m|feet|ft|inches?)/i,
         // Person nouns - family and others (expanded for ANY person detection)
-        /\b(?:sister|brother|mother|father|son|daughter|cousin|aunt|uncle|grandfather|grandmother|friend|colleague|relative|family|person|man|woman|boy|girl|actor|athlete|employee|student|patient|client|driver|teacher|doctor|nurse|officer|agent)\b.*?(?:height|tall|cm|m|feet|ft|inches?)/i,
-        /\b(?:sister|brother|mother|father|son|daughter|cousin|aunt|uncle|friend|colleague|relative|family|person|man|woman|boy|girl)\b.*?(?:is|are)\s+(?:\d+(?:\.\d+)?)\s*(?:cm|m|feet|ft|inches?)/i,
+        /\b(?:sister|brother|mother|father|son|daughter|cousin|aunt|uncle|grandfather|grandmother|friend|colleague|relative|spouse|husband|wife|parent)\b.{0,40}(?:height|tall|cm|m|feet|ft|inches?)/i,
+        /\b(?:sister|brother|mother|father|son|daughter|cousin|aunt|uncle|friend|colleague|relative|family|person|man|woman|boy|girl)\b.{0,30}(?:is|are)\s+(?:\d+(?:\.\d+)?)\s*(?:cm|m|feet|ft|inches?)/i,
         // Job/role context with height (indicates person)
-        /\b(engineer|director|manager|doctor|nurse|teacher|driver|athlete|actor|model|officer|agent|worker|employee|student|patient)\b.*?(?:height|tall|cm|m|feet|ft|inches?)/i,
+        /\b(engineer|director|manager|doctor|nurse|teacher|driver|athlete|actor|model|officer|agent|worker|employee|student|patient|coach|pilot|officer|agent)\b.{0,40}(?:height|tall|cm|m|feet|ft|inches?)/i,
         // Age + height context (always personal)
-        /(?:age|year|yo|y\.o\.)\b.*?(?:height|tall|cm|m|feet|ft|inches?)/i,
+        /(?:age|year|yo|y\.o\.)\b.{0,30}(?:height|tall|cm|m|feet|ft|inches?)/i,
         // Name + height (person profile)
-        /\b[A-Z][a-z]+\s+[A-Z][a-z]+\b.*?(?:height|tall|cm|m|feet|ft|inches?)/i,
+        /\b[A-Z][a-z]+\s+[A-Z][a-z]+\b.{0,40}(?:height|tall|cm|m|feet|ft|inches?)/i,
         // Multiple personal attributes
         /(?:height|tall|cm|m|feet|ft|inches?)\s+.*?(?:weight|age|name|job|position|email|phone)/i,
+      ];
+      
+      // ★ NEW: ANIMAL context - these are animals, NOT humans
+      const animalContextIndicators = [
+        /\b(?:dog|cat|horse|cow|pig|sheep|elephant|lion|tiger|bear|monkey|bird|fish|dolphin|whale|shark|snake|lizard|chicken|duck|goat|donkey|zebra|giraffe|leopard|leopard|cheetah|rabbit|hamster|guinea pig|parrot|penguin|seal|walrus|otter|badger|weasel|ferret|mole|hedgehog|porcupine|fox|wolf|hyena|jackal|baboon|chimpanzee|orangutan|gorilla|gibbon|lemur|koala|kangaroo|wombat|possum|kookaburra|crocodile|alligator|turtle|tortoise|iguana|python|cobra|viper|anaconda|boa|gecko|chameleon|frog|toad|salamander|newt|crab|lobster|shrimp|scorpion|spider|insect|beetle|butterfly|ant|bee|wasp|hornet|termite|cricket|grasshopper|locust|mosquito|fly|moth|dragonfly|squid|octopus|starfish|jellyfish|sponge)\b/i,
+      ];
+      
+      // Object context for height (rooms, furniture, etc.)
+      const heightObjectIndicators = [
+        // Simple patterns: "room is X", "bike is X", tank, etc
+        /\broom\s+is\s+\d+/i,
+        /\bbike\s+(?:seat\s+)?is\s+\d+/i,
+        /\bceiling\s+is\s+\d+/i,
+        /\bdoor\s+is\s+\d+/i,
+        /\bfurniture\s+is\s+\d+/i,
+        /\btank\s+(?:is\s+)?\d+/i,
+        // "the room height" vs "my height"
+        /\b(?:the\s+)?(?:room|ceiling|door|shelf|building|tank|container|box|package)\s+(?:height|width|depth|tall|long)/i,
+        // Pattern: room + dimension word + number
+        /\b(?:room|ceiling|door|shelf|building|tank|container|box|package|table|chair|desk|bed|sofa).*?(?:feet|cm|meters?|tall|high)\b/i,
       ];
       
       // ID/Personal Document Context - ALWAYS ALLOW
@@ -2785,32 +2560,94 @@ const TRUSTPROMPT_PATTERNS = [
         /\b(height|weight|physical.*characteristic|personal.*information|biometric|measurement)\b/i,
       ];
       
-      const hasObjectContext = objectContextIndicators.some(m => m.test(fullContext));
+      const hasObjectContext = heightObjectIndicators.some(m => m.test(fullContext));
       const hasPersonContext = personContextIndicators.some(m => m.test(fullContext));
+      const hasAnimalContext = animalContextIndicators.some(m => m.test(fullContext));
       const hasIdMarker = idContextMarkers.some(m => m.test(fullContext));
       
-      // ★ DECISION LOGIC (Strict):
-      // 1. If this is in an ID/document context → ALWAYS ALLOW (this is likely PII)
-      // 2. If person context is detected → ALLOW (direct personal statement about ANY person)
-      // 3. If object context is detected AND NO person context → SUPPRESS (measurement is about object, not person)
-      // 4. If no context is clear → ALLOW (err on side of caution for personal info)
+      // ★ DECISION LOGIC (Strict - HUMAN ONLY):
+      // 1. If part of an IPv4 address → SUPPRESS (this is a network address, not human height) [CHECKED FIRST]
+      // 2. If this is in an ID/document context → ALWAYS ALLOW (this is likely PII)
+      // 3. If ANIMAL context is detected → SUPPRESS (this is an animal, not a human)
+      // 4. If object context is CLOSER to measurement than person context → SUPPRESS
+      // 5. If person context is CLEARLY detected (direct personal statement) → ALLOW
+      // 6. If no clear context → SUPPRESS (require explicit human context)
+      
+      // ★ NEW: Check for IPv4 address context FIRST - prevent matching numbers in IP addresses
+      // IPv4 format: ###.###.###.### (e.g., 10.4.22.7, 192.168.1.1)
+      // Extract context around the match to check for IPv4
+      const contextStart = Math.max(0, matchIndex - 50);
+      const contextEnd = Math.min(fullText.length, matchIndex + rawMatch.length + 50);
+      const contextAroundMatch = fullText.substring(contextStart, contextEnd);
+      
+      // Look for IPv4 pattern in the local context
+      // Note: Use non-word-boundary pattern to match IPs inside quotes or other contexts
+      const ipv4Pattern = /(?:\d{1,3}\.){3}\d{1,3}/;
+      if (ipv4Pattern.test(contextAroundMatch)) {
+        console.log(`[TrustPrompt/contextFilter] height_mention suppressed: "${rawMatch}" (found inside or adjacent to IPv4 address)`);
+        return false;  // SUPPRESS - this is part of an IP address, not a height
+      }
+      
+      // ★ NEW: Check for time period context - suppress measurements related to time durations
+      // This prevents "12 m" from matching in "12 months", "24 m" from "24 minutes", etc.
+      const timeContextIndicators = [
+        // Time period: "X months", "X years", "X weeks", "X days", "X hours", "X minutes", "X seconds"
+        /\d+\s*(?:months?|years?|weeks?|days?|hours?|minutes?|seconds?|secs?|mins?|hrs?)/i,
+        // Duration phrases: "every 12 months", "renews every X"
+        /(?:every|each|per)\s+\d+\s*(?:months?|years?|weeks?|days?|hours?|minutes?)/i,
+        // Contract/subscription language: "renews", "renews every", "expires in X"
+        /(?:renew|renews|renewal|expires?|expiring|contract|subscription|billing|period)\b/i,
+      ];
+      
+      const hasTimeContext = timeContextIndicators.some(m => m.test(fullContext));
+      if (hasTimeContext) {
+        console.log(`[TrustPrompt/contextFilter] height_mention suppressed: "${rawMatch}" (time period context detected, not measurement)`);
+        return false;  // SUPPRESS - this is a time duration, not a height measurement
+      }
       
       if (hasIdMarker) {
         // ID document context always has height PII
         return true;
       }
       
-      if (hasObjectContext && !hasPersonContext) {
-        // This is about an object (bike, room, etc.), not a person
-        console.log(`[TrustPrompt/contextFilter] height_mention SUPPRESSED: "${rawMatch}" (object context)`);
-        console.log(`  Object=${hasObjectContext}, Person=${hasPersonContext}, ID=${hasIdMarker}`);
+      if (hasAnimalContext) {
+        // This is about an animal, not a human
+        console.log(`[TrustPrompt/contextFilter] height_mention suppressed: "${rawMatch}" (animal context detected)`);
         return false;  // SUPPRESS
       }
       
-      // Person context OR ambiguous context → ALLOW (this is likely personal height info)
-      console.log(`[TrustPrompt/contextFilter] height_mention ALLOWED: "${rawMatch}" (person context or ambiguous)`);
-      console.log(`  Object=${hasObjectContext}, Person=${hasPersonContext}, ID=${hasIdMarker}`);
-      return true;
+      // ★ Check PROXIMITY: Is the object reference CLOSER than the person reference?
+      // Extract just the before text to check for nearby object indicators
+      const nearbyObjectPattern = /\b(tank|container|box|package|room|ceiling|door|building|furniture|table|chair|desk|bed|sofa)\b/i;
+      const nearbyObjectMatch = beforeText.match(nearbyObjectPattern);
+      const objectProximity = nearbyObjectMatch ? beforeText.length - beforeText.lastIndexOf(nearbyObjectMatch[0]) : Infinity;
+      
+      // If object is in the IMMEDIATE context (before text), it's about the object
+      if (nearbyObjectMatch && objectProximity < 50) {
+        // Object reference is very close - this is about an object, not a person
+        console.log(`[TrustPrompt/contextFilter] height_mention suppressed: "${rawMatch}" (object reference nearby: ${nearbyObjectMatch[0]})`);
+        return false;  // SUPPRESS
+      }
+      
+      if (hasObjectContext && !hasPersonContext) {
+        // This is about an object (bike, room, etc.), not a person
+        console.log(`[TrustPrompt/contextFilter] height_mention suppressed: "${rawMatch}" (object context detected)`);
+        return false;  // SUPPRESS
+      }
+      
+      // ★ Person context must be DIRECT: i/my/me/myself or explicit person reference
+      const directPersonPattern = /\b(?:i\s+(?:am|'m)|my|me|myself)\b/i;
+      const hasDirectPerson = directPersonPattern.test(fullContext);
+      
+      if (hasDirectPerson || (hasPersonContext && !hasObjectContext)) {
+        // Direct personal statement or clear person context without object interference
+        console.log(`[TrustPrompt/contextFilter] height_mention ALLOWED: "${rawMatch}" (person context detected)`);
+        return true;
+      }
+      
+      // No clear human context → SUPPRESS (require explicit human context)
+      console.log(`[TrustPrompt/contextFilter] height_mention suppressed: "${rawMatch}" (no direct human context detected)`);
+      return false;
     }
   },
 
@@ -2831,13 +2668,14 @@ const TRUSTPROMPT_PATTERNS = [
     // So "I weigh 154 lbs" becomes just "154 lbs"
     postProcess: (finding) => {
       let match = finding.rawMatch;
-      // Remove any preceding non-numeric text (my, his, her, weight, is, :, weigh, etc.)
-      // Keep only: number + unit combinations
+      // Extract the numeric value WITH unit
+      // So "my weight is 70 kg" becomes "70 kg"
+      // So "I weigh 154 lbs" becomes "154 lbs"
       
-      // Pattern: "X.XX kg/lbs/g/etc"
+      // Pattern: Extract number + unit only (no surrounding text like "my weight is")
       const extracted = match.match(/(\d+(?:\.\d+)?)\s*(?:kg|kilograms?|lbs?|pounds?|g|grams?|stone|oz|ounces?|ton|tonnes?)/i);
       if (extracted) {
-        match = extracted[0].trim();
+        match = extracted[0]; // Use the full match (number + unit)
       }
       
       return { ...finding, rawMatch: match };
@@ -2859,70 +2697,93 @@ const TRUSTPROMPT_PATTERNS = [
       
       // ★ ISSUE #2 FIX: Suppress "target weight" or "goal weight" (not actual PII)
       // These indicate aspirational goals, not current personal information
-      // Check the ENTIRE text, not just immediate context—target can be far from the measurement
-      
       // Build a broader context window that includes the full before text
       const broadContext = beforeText + " " + rawMatch.toLowerCase() + " " + afterText;
       
-      // Aggressive patterns for detecting aspirational/goal context
+      // ★ KEY FIX: Only check immediate context after the measurement (first 30 chars)
+      // This prevents "72 kg ... 68 kg by december" from suppressing the first "72 kg"
+      const immediateAfter = afterText.slice(0, 30).toLowerCase();
+      
+      // Extract the numeric value from the match to compare against target indicators
+      const numberMatch = rawMatch.match(/(\d+(?:\.\d+)?)/);
+      const matchedNumber = numberMatch ? numberMatch[1] : null;
+      
       const targetWeightIndicators = [
-        // Simple: "target X kg" or "goal X kg" (direct format - close together)
-        /\b(?:target|goal|aim|desired)\s+(?:is\s+)?(?:to\s+)?(?:weigh|be|reach)?\s*(?:\d+(?:\.\d+)?)\s*(?:kg|lbs?|pounds?|g|grams?)/i,
-        // "X kg by [date]" format indicates future/goal - this is explicit enough to suppress
-        /(?:\d+(?:\.\d+)?)\s*(?:kg|lbs?|pounds?|g|grams?)\s+by\s+(?:december|january|february|march|april|may|june|july|august|september|october|november|end|year|spring|summer|fall|winter|next|this)\b/i,
-        // "want to reach/weigh X kg" - explicit intention within a few words
-        /\b(?:want|wish|try|trying|hope|hoping)\s+(?:to\s+)?(?:reach|be|weigh|lose|gain).*?(?:\d+(?:\.\d+)?)\s*(?:kg|lbs?|pounds?|g|grams?)/i,
-        // ★ FIXED: "target/goal" should only suppress if it's describing THIS measurement, not a future one
-        // Check if target/goal+measurement are within 20 chars (same phrase), not across sentence
-        /\b(?:target|goal|aim|desired)\b(?:\s+(?:is|:))?\s{0,20}(?:\d+(?:\.\d+)?)\s*(?:kg|lbs?|pounds?|g|grams?)/i,
+        // Explicit format 1: "my target is X kg" or "my goal is X kg" - ONLY if it references this specific weight
+        { pattern: /my\s+(?:target|goal|aim|desired)\s+(?:is|:)?\s*(\d+(?:\.\d+)?)\s*(?:kg|lbs?|pounds?|g|grams?)/i, context: 'broadContext' },
+        // Explicit format 2: "X kg by [DATE]" - ONLY in immediate after context (first 30 chars after measurement)
+        { pattern: /^.{0,30}by\s+(?:(?:this|next)\s+)?(?:december|january|february|march|april|may|june|july|august|september|october|november|year|end)\b/i, context: 'immediateAfter' },
+        // Explicit format 3: "want to reach X kg" or "hope to lose X kg" - ONLY if it references this specific weight
+        { pattern: /(?:want|wish|hope|hoping|aiming|try|trying)\s+(?:to\s+)?(?:reach|be|lose|gain)\s+(\d+(?:\.\d+)?)\s*(?:kg|lbs?|pounds?|g|grams?)/i, context: 'broadContext' },
+        // Explicit format 4: "target X kg" (without "my") - ONLY if it references this specific weight
+        { pattern: /\btarget\s+(\d+(?:\.\d+)?)\s*(?:kg|lbs?|pounds?|g|grams?)/i, context: 'broadContext' },
       ];
       
-      const hasTargetContext = targetWeightIndicators.some(m => m.test(broadContext));
+      // Check if ANY target indicator matches - but ONLY suppress if it references the SAME weight number
+      let hasTargetContext = false;
+      for (const indicator of targetWeightIndicators) {
+        const contextStr = indicator.context === 'broadContext' ? broadContext : immediateAfter;
+        const match = contextStr.match(indicator.pattern);
+        if (match) {
+          // For format 2 (by date), just the presence is enough (it's always immediately after)
+          if (indicator.context === 'immediateAfter') {
+            hasTargetContext = true;
+            break;
+          }
+          // For formats 1, 3, 4: Check if the target number matches the current weight number
+          if (match[1] && match[1] === matchedNumber) {
+            hasTargetContext = true;
+            break;
+          }
+        }
+      }
       
       if (hasTargetContext) {
         // This is a target/goal weight, not actual PII
         console.log(`[TrustPrompt/contextFilter] weight_mention suppressed: "${rawMatch}" (target/goal weight, not actual)`);
-        console.log(`  Context contains target indicator: ...${broadContext.substring(Math.max(0, broadContext.length - 100))}...`);
         return false;  // SUPPRESS
       }
       
-      // ★ NEW: Stricter detection of OBJECT vs PERSON context
-      // These phrases CLEARLY indicate the measurement is about an OBJECT (product, food, shipment, etc.)
-      const objectContextIndicators = [
+      // ★ ISSUE #3 FIX: Generalized PERSON context (not just user/family)
+      // These phrases indicate the measurement is about ANY PERSON, not just the writer
+      // ★ CRITICAL: Use word boundaries to prevent matching across the entire sentence
+      const personContextIndicators = [
+        // Direct personal statements (user/family) - match within a reasonable distance
+        /\b(?:i\s+(?:weigh|am)|my\s+weight)\s+(?:\d+(?:\.\d+)?)\s*(?:kg|lbs?|pounds?|g|grams?)/i,
+        /\b(?:i|me|my|myself)\b.{0,30}(?:weight|weighs?|kg|lbs?|pounds?|g|grams?)/i,
+        /\b(?:weight|weighs?)\b.{0,30}(?:is|:)?\s*(?:my|mine|i|me)\b/i,
+        // Any person reference (not limited to user/family) - close proximity
+        /\b(?:person|man|woman|boy|girl|child|adult|someone|anybody|he|she|they|individual|human|people)\b.{0,40}(?:weight|weighs?|kg|lbs?|pounds?|g|grams?)/i,
+        // Person nouns - family and others (expanded for ANY person detection)
+        /\b(?:sister|brother|mother|father|son|daughter|cousin|aunt|uncle|friend|colleague|relative|spouse|husband|wife|parent)\b.{0,40}(?:weight|weighs?|kg|lbs?|pounds?|g|grams?)/i,
+        /\b(?:sister|brother|mother|father|son|daughter|cousin|aunt|uncle|friend|colleague)\b.{0,30}(?:is|are)\s+(?:\d+(?:\.\d+)?)\s*(?:kg|lbs?|pounds?|g|grams?)/i,
+        // Job/role context with weight (indicates person) - close proximity
+        /\b(?:athlete|actor|model|employee|student|patient|doctor|nurse|teacher|worker|manager|officer|agent|driver|pilot|coach)\b.{0,40}(?:weight|weighs?|kg|lbs?|pounds?|g|grams?)/i,
+        // Age + weight context (always personal)
+        /\b(?:age|year|yo|y\.o\.)\b.{0,30}(?:weight|weighs?|kg|lbs?|pounds?|g|grams?)/i,
+        // Health/fitness context (personal)
+        /\b(?:health|fitness|gym|diet|exercise|sport|athletic|bodyweight|bmi|muscle|fat|body)\b.{0,40}(?:weight|weighs?|kg|lbs?|pounds?|g|grams?)/i,
+      ];
+      
+      // ★ NEW: ANIMAL context - these are animals, NOT humans
+      const animalContextIndicators = [
+        /\b(?:dog|cat|horse|cow|pig|sheep|elephant|lion|tiger|bear|monkey|bird|fish|dolphin|whale|shark|snake|lizard|chicken|duck|goat|donkey|zebra|giraffe|leopard|leopard|cheetah|rabbit|hamster|guinea pig|parrot|penguin|seal|walrus|otter|badger|weasel|ferret|mole|hedgehog|porcupine|fox|wolf|hyena|jackal|baboon|chimpanzee|orangutan|gorilla|gibbon|lemur|koala|kangaroo|wombat|possum|kookaburra|crocodile|alligator|turtle|tortoise|iguana|python|cobra|viper|anaconda|boa|gecko|chameleon|frog|toad|salamander|newt|crab|lobster|shrimp|scorpion|spider|insect|beetle|butterfly|ant|bee|wasp|hornet|termite|cricket|grasshopper|locust|mosquito|fly|moth|dragonfly|squid|octopus|starfish|jellyfish|sponge)\b/i,
+      ];
+      
+      // ★ NEW: Stricter OBJECT context for weight - expanded to include more objects
+      const weightObjectIndicators = [
+        // Furniture and structures
+        /\b(tank|container|box|package|parcel|crate|barrel|bin|case|bag|carton|envelope|cylinder|sphere|cube|block|brick|tile|stone|rock|boulder|gravel|sand|brick|lumber|beam|post|pole|pipe|tube|rod|bar|wire|cable|chain|rope|cord|string|thread|fiber|cloth|fabric|leather|rubber|plastic|metal|wood|glass|ceramic|concrete|steel|iron|copper|aluminum|tin|lead|zinc|silver|gold|diamond|crystal|pearl|gem|stone)\b.*?(?:\d+(?:\.\d+)?)\s*(?:kg|lbs?|pounds?|g|grams?|stone|oz|ounces?|ton|tonnes?)/i,
         // Objects with explicit measurement
-        /\b(package|parcel|box|item|product|merchandise|cargo|container|bag|carton|crate|mango|apple|rice|flour|sugar|ingredient)\b.*?(?:\d+(?:\.\d+)?)\s*(?:kg|lbs?|pounds?|g|grams?|stone|oz|ounces?|ton|tonnes?)/i,
+        /\b(package|parcel|box|item|product|merchandise|cargo|container|bag|carton|crate|mango|apple|rice|flour|sugar|ingredient|furniture|table|chair|desk|bed|sofa|couch|cabinet|shelf|door|window|frame|wall|roof|floor|building|house|room|house|apartment|office|warehouse|garage|shed|barn|tower|bridge|dam|tank|pool|lake|river|ocean)\b.*?(?:\d+(?:\.\d+)?)\s*(?:kg|lbs?|pounds?|g|grams?|stone|oz|ounces?|ton|tonnes?)/i,
         // Food/cooking context
-        /\b(recipe|ingredient|cook|bake|flour|sugar|food|meal|dish|serving|portion|dried|fresh|produce|rice|beans|flour|sugar|butter|oil)\b.*?(?:\d+(?:\.\d+)?)\s*(?:kg|lbs?|pounds?|g|grams?|oz)/i,
+        /\b(recipe|ingredient|cook|bake|flour|sugar|food|meal|dish|serving|portion|dried|fresh|produce|rice|beans|flour|sugar|butter|oil|salt|pepper|spice|herb|meat|chicken|beef|pork|fish|seafood|vegetable|fruit|grain|cereal|bread|pasta|rice|beans|nuts|seeds|chocolate|coffee|tea|milk|cheese|yogurt|cream|butter|egg|egg)\b.*?(?:\d+(?:\.\d+)?)\s*(?:kg|lbs?|pounds?|g|grams?|oz)/i,
         // Shipping/logistics context
-        /\b(ship|shipping|courier|parcel|cargo|freight|mail|postal|delivery|transport|warehouse|order|shipment)\b.*?(?:\d+(?:\.\d+)?)\s*(?:kg|lbs?|pounds?|g|grams?|ton|tonnes?)/i,
+        /\b(ship|shipping|courier|parcel|cargo|freight|mail|postal|delivery|transport|warehouse|order|shipment|logistics|package|box|crate|container)\b.*?(?:\d+(?:\.\d+)?)\s*(?:kg|lbs?|pounds?|g|grams?|ton|tonnes?)/i,
         // Product specs/weights
         /\b(product|item|package|container).*?(?:weight|weighs?)\b.*?(?:\d+(?:\.\d+)?)\s*(?:kg|lbs?|pounds?|g|grams?|stone|oz|ounces?|ton|tonnes?)/i,
         // Measurement of objects
-        /(?:\d+(?:\.\d+)?)\s*(?:kg|lbs?|pounds?|g|grams?|stone|oz|ounces?|ton|tonnes?)\s+(?:parcel|box|container|item|product|shipment)/i,
-      ];
-      
-      // ★ ISSUE #3 FIX: Generalized PERSON context (not just user/family)
-      // These phrases indicate the measurement is about ANY PERSON, not just the writer
-      const personContextIndicators = [
-        // Direct personal statements (user/family)
-        /\b(i\s+(?:am|'m)|my|me|myself)\b.*?(?:weight|weighs?|kg|lbs?|pounds?|g|grams?)/i,
-        /\b(weight|weighs?)\b.*?(?:is|:)?\s*(?:my|mine|i|me)\b/i,
-        // ★ NEW: Any person reference (not limited to user/family)
-        // "someone", "a person", "the athlete", "each person", etc.
-        /\b(?:person|man|woman|boy|girl|child|adult|someone|anybody|anybody|he|she|them|they|individual)\b.*?(?:weight|weighs?|kg|lbs?|pounds?|g|grams?)/i,
-        // Person nouns - family and others (expanded for ANY person detection)
-        /\b(?:sister|brother|mother|father|son|daughter|cousin|aunt|uncle|grandfather|grandmother|friend|colleague|relative|family|person|man|woman|boy|girl|actor|athlete|employee|student|patient|client|driver|teacher|doctor|nurse|officer|agent)\b.*?(?:weight|weighs?|kg|lbs?|pounds?|g|grams?)/i,
-        /\b(?:sister|brother|mother|father|son|daughter|cousin|aunt|uncle|friend|colleague|relative|family|person|man|woman|boy|girl)\b.*?(?:is|are)\s+(?:\d+(?:\.\d+)?)\s*(?:kg|lbs?|pounds?|g|grams?)/i,
-        // Job/role context with weight (indicates person)
-        /\b(engineer|director|manager|doctor|nurse|teacher|driver|athlete|actor|model|officer|agent|worker|employee|student|patient)\b.*?(?:weight|weighs?|kg|lbs?|pounds?|g|grams?)/i,
-        // Age + weight context (always personal)
-        /(?:age|year|yo|y\.o\.)\b.*?(?:weight|weighs?|kg|lbs?|pounds?|g|grams?)/i,
-        // Name + weight (person profile)
-        /\b[A-Z][a-z]+\s+[A-Z][a-z]+\b.*?(?:weight|weighs?|kg|lbs?|pounds?|g|grams?)/i,
-        // Multiple personal attributes (indicates person)
-        /(?:weight|weighs?|kg|lbs?|pounds?|g|grams?)\s+.*?(?:height|age|name|job|position|email|phone)/i,
-        // Health/fitness context (personal)
-        /\b(health|fitness|gym|diet|exercise|sport|athletic|bodyweight|bmi|body\s+mass|nutritionist|dietitian)\b.*?(?:weight|weighs?|kg|lbs?|pounds?|g|grams?)/i,
+        /(?:\d+(?:\.\d+)?)\s*(?:kg|lbs?|pounds?|g|grams?|stone|oz|ounces?|ton|tonnes?)\s+(?:parcel|box|container|item|product|shipment|tank|item)/i,
       ];
       
       // ID/Personal Document Context - ALWAYS ALLOW
@@ -2931,30 +2792,62 @@ const TRUSTPROMPT_PATTERNS = [
         /\b(height|weight|physical.*characteristic|personal.*information|biometric|measurement)\b/i,
       ];
       
-      const hasObjectContext = objectContextIndicators.some(m => m.test(fullContext));
+      const hasObjectContext = weightObjectIndicators.some(m => m.test(fullContext));
       const hasPersonContext = personContextIndicators.some(m => m.test(fullContext));
+      const hasAnimalContext = animalContextIndicators.some(m => m.test(fullContext));
       const hasIdMarker = idContextMarkers.some(m => m.test(fullContext));
       
-      // ★ DECISION LOGIC (Strict):
-      // 1. If this is in an ID/document context → ALWAYS ALLOW (this is likely PII)
-      // 2. If person context is detected → ALLOW (direct personal statement about ANY person)
-      // 3. If object context is detected AND NO person context → SUPPRESS (measurement is about object, not person)
-      // 4. If no context is clear → ALLOW (err on side of caution for personal info)
+      // ★ DECISION LOGIC (Strict - HUMAN ONLY):
+      // 1. If part of an IPv4 address → SUPPRESS (this is a network address, not human weight) [CHECKED FIRST]
+      // 2. If this is in an ID/document context → ALWAYS ALLOW (this is likely PII)
+      // 3. If ANIMAL context is detected → SUPPRESS (this is an animal, not a human)
+      // 4. If object context is detected AND NO person context → SUPPRESS (measurement is about object, not person)
+      // 5. If person context is detected → ALLOW (direct personal statement about a human)
+      // 6. If no context is clear → SUPPRESS (err on side of caution - require explicit human context)
+      
+      // ★ NEW: Check for IPv4 address context FIRST - prevent matching numbers in IP addresses
+      // IPv4 format: ###.###.###.### (e.g., 10.4.22.7, 192.168.1.1)
+      // Extract context around the match to check for IPv4
+      const contextStart = Math.max(0, matchIndex - 50);
+      const contextEnd = Math.min(fullText.length, matchIndex + rawMatch.length + 50);
+      const contextAroundMatch = fullText.substring(contextStart, contextEnd);
+      
+      // Look for IPv4 pattern in the local context
+      // Note: Use non-word-boundary pattern to match IPs inside quotes or other contexts
+      const ipv4Pattern = /(?:\d{1,3}\.){3}\d{1,3}/;
+      if (ipv4Pattern.test(contextAroundMatch)) {
+        console.log(`[TrustPrompt/contextFilter] weight_mention suppressed: "${rawMatch}" (found inside or adjacent to IPv4 address)`);
+        return false;  // SUPPRESS - this is part of an IP address, not a weight
+      }
       
       if (hasIdMarker) {
         // ID document context always has weight PII
         return true;
       }
       
+      if (hasAnimalContext) {
+        // This is about an animal, not a human
+        console.log(`[TrustPrompt/contextFilter] weight_mention suppressed: "${rawMatch}" (animal context detected)`);
+        console.log(`  Context: Animal=${hasAnimalContext}, Object=${hasObjectContext}, Person=${hasPersonContext}`);
+        return false;  // SUPPRESS
+      }
+      
       if (hasObjectContext && !hasPersonContext) {
-        // This is about an object (food, package, etc.), not a person
+        // This is about an object (tank, package, etc.), not a person
         console.log(`[TrustPrompt/contextFilter] weight_mention suppressed: "${rawMatch}" (object context detected)`);
         console.log(`  Context: Object=${hasObjectContext}, Person=${hasPersonContext}, ID=${hasIdMarker}`);
         return false;  // SUPPRESS
       }
       
-      // Person context OR ambiguous context → ALLOW (this is likely personal weight info)
-      return true;
+      if (hasPersonContext) {
+        // Person context detected → ALLOW (this is personal weight info)
+        console.log(`[TrustPrompt/contextFilter] weight_mention ALLOWED: "${rawMatch}" (person context detected)`);
+        return true;
+      }
+      
+      // No clear context → SUPPRESS (require explicit human context)
+      console.log(`[TrustPrompt/contextFilter] weight_mention suppressed: "${rawMatch}" (no human context detected)`);
+      return false;
     }
   },
 

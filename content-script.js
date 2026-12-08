@@ -213,31 +213,6 @@ function normaliseText(raw) {
 // ── 3. PATTERN MATCHING + VALIDATION ─────────────────────────────────────────
 
 function shouldFilterByContext(patternId, rawMatch, fullText, matchIndex) {
-  // Color palette/design system contexts (for mac_address)
-  // Filters MAC address patterns that appear in design/color contexts
-  // Examples: "AA-BB-CC-DD-EE-FF" in "color palette", "hex code", "design token"
-  if (patternId === 'mac_address') {
-    // Extract context: before and after the match (±150 chars)
-    const beforeStart = Math.max(0, matchIndex - 150);
-    const beforeText = fullText.slice(beforeStart, matchIndex).toLowerCase();
-    
-    const afterStart = matchIndex + rawMatch.length;
-    const afterText = fullText.slice(afterStart, Math.min(fullText.length, afterStart + 150)).toLowerCase();
-    
-    const fullContext = beforeText + " [MATCH] " + afterText;
-
-    const colorPaletteMarkers = [
-      /\b(color|palette|swatch|hex|design|token|brand|theme|ui|ux|interface)\b/,
-      /\b(rgb|hsv|hsl|color code|hex code|color value)\b/,
-      /\b(design system|color scheme|color reference|palette name)\b/,
-    ];
-
-    if (colorPaletteMarkers.some(m => m.test(fullContext))) {
-      console.log(`[TrustPrompt/content-script] filtered ${patternId}: color palette context`);
-      return true;
-    }
-  }
-
   return false;
 }
 

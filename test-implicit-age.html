@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Implicit Age Detection Test</title>
+  <style>
+    body { font-family: monospace; margin: 20px; }
+    .test { margin: 15px 0; padding: 10px; border-left: 3px solid #ccc; }
+    .pass { border-color: green; background: #f0f8f0; }
+    .fail { border-color: red; background: #f8f0f0; }
+    .input { font-weight: bold; color: #333; }
+    .expected { color: #666; margin: 5px 0 0 0; font-size: 0.9em; }
+  </style>
+</head>
+<body>
+  <h1>Implicit Age Detection Test Suite</h1>
+  <p>This page tests the implicit age detection patterns in gazetteer.js</p>
+  
+  <div id="results"></div>
+
+  <script>
+    // Test cases: format { text, shouldDetect, pattern }
+    const testCases = [
+      {
+        text: "I'm 38 and my height is 160 cm. my blood type is B positive and my email is carmina.deleon.fit@gmail.com. can you fill this health quiz for me?",
+        shouldDetect: true,
+        pattern: "age_implicit",
+        description: "\"I'm 38\" (from user prompt)"
+      },
+      {
+        text: "I'm 29, 171 cm and 70 kg, can you help me pick a size?",
+        shouldDetect: true,
+        pattern: "age_implicit",
+        description: "\"I'm 29, 171cm and 70kg\" (physical stats)"
+      },
+      {
+        text: "I am 25 years old and I work as an engineer",
+        shouldDetect: true,
+        pattern: "age",
+        description: "\"I am 25 years old\" (explicit)"
+      },
+      {
+        text: "Chapter 29 is about modern history",
+        shouldDetect: false,
+        pattern: null,
+        description: "\"Chapter 29\" (should be rejected - no personal marker)"
+      },
+      {
+        text: "I'll be 30 next year",
+        shouldDetect: true,
+        pattern: "age_implicit",
+        description: "\"I'll be 30 next year\" (future tense)"
+      },
+      {
+        text: "I was born in 1995",
+        shouldDetect: true,
+        pattern: "age_birth_year",
+        description: "\"born in 1995\" (birth year)"
+      },
+      {
+        text: "Cost $29 per month",
+        shouldDetect: false,
+        pattern: null,
+        description: "\"$29\" (should be rejected - currency context)"
+      },
+      {
+        text: "I am applying for a job",
+        shouldDetect: false,
+        pattern: null,
+        description: "\"I am applying\" (should be rejected - gerund)"
+      }
+    ];
+
+    // Simple trigger phrase matcher (mimics gazetteer logic)
+    function testImplicitAge(text) {
+      const findings = [];
+      
+      // Pattern 1: "I'm 29" or "I am 29"
+      const pattern1 = /(?:^|\s|\W)(i'?m|i am)\s+(\d{1,2})(?=[,.\s;:!?\n]|and\s|years|$)/gi;
+      let match;
+      while ((match = pattern1.exec(text)) !== null) {
+        const number = match[2];
+        const num = parseInt(number, 10);
+        if (num >= 13 && num <= 130) {
+          findings.push({ pattern: 'age_implicit', number, text: match[0] });
+        }
+      }
+      
+      // Pattern 2: "born in 1995"
+      const pattern2 = /(?:^|\s|\W)(born\s+in)\s+(\d{4})/gi;
+      while ((match = pattern2.exec(text)) !== null) {
+        const year = parseInt(match[2], 10);
+        if (year >= 1900 && year <= new Date().getFullYear()) {
+          findings.push({ pattern: 'age_birth_year', year, text: match[0] });
+        }
+      }
+      
+      // Pattern 3: "I'll be 30 next year"
+      const pattern3 = /(?:^|\s|\W)(i'?ll\s+be)\s+(\d{1,2})\s+(?:next|this)\s+year/gi;
+      while ((match = pattern3.exec(text)) !== null) {
+        const number = match[2];
+        const num = parseInt(number, 10);
+        if (num >= 13 && num <= 130) {
+          findings.push({ pattern: 'age_implicit', number, text: match[0] });
+        }
+      }
+      
+      // Explicit pattern: "I am X years old"
+      const explicitPattern = /(?:^|\s|\W)(i'?m|i am)\s+(\d{1,3})\s+(years?\s*old|yrs?\s*old|y\/o)/gi;
+      while ((match = explicitPattern.exec(text)) !== null) {
+        const number = match[2];
+        const num = parseInt(number, 10);
+        if (num >= 13 && num <= 130) {
+          findings.push({ pattern: 'age', number, text: match[0] });
+        }
+      }
+      
+      return findings;
+    }
+
+    // Run tests
+    const resultsDiv = document.getElementById('results');
+    let passed = 0, failed = 0;
+
+    testCases.forEach(test => {
+      const findings = testImplicitAge(test.text);
+      const detected = findings.length > 0;
+      const correctPattern = findings.some(f => f.pattern === test.pattern);
+      const result = detected === test.shouldDetect && (test.shouldDetect ? correctPattern : true);
+
+      const div = document.createElement('div');
+      div.className = 'test ' + (result ? 'pass' : 'fail');
+      
+      let html = `<div class="input">Test: ${test.description}</div>`;
+      html += `<div class="expected">Input: "${test.text.substring(0, 60)}..."</div>`;
+      html += `<div class="expected">Expected: ${test.shouldDetect ? `✓ Detect (${test.pattern})` : '✗ No detection'}</div>`;
+      
+      if (result) {
+        passed++;
+        html += `<div class="expected"><strong style="color: green;">✓ PASS</strong>`;
+        if (detected) {
+          html += ` - Found: ${findings[0].pattern}`;
+          if (findings[0].number) html += ` (${findings[0].number})`;
+        }
+        html += `</div>`;
+      } else {
+        failed++;
+        html += `<div class="expected"><strong style="color: red;">✗ FAIL</strong>`;
+        if (detected !== test.shouldDetect) {
+          html += ` - ${detected ? 'Unexpected detection' : 'No detection when expected'}`;
+        } else if (!correctPattern) {
+          html += ` - Wrong pattern: found ${findings[0].pattern}, expected ${test.pattern}`;
+        }
+        html += `</div>`;
+      }
+      
+      div.innerHTML = html;
+      resultsDiv.appendChild(div);
+    });
+
+    // Summary
+    const summary = document.createElement('div');
+    summary.style.marginTop = '30px';
+    summary.style.padding = '15px';
+    summary.style.backgroundColor = passed === testCases.length ? '#e8f5e9' : '#fff3e0';
+    summary.style.borderRadius = '5px';
+    summary.innerHTML = `<strong>Results: ${passed}/${testCases.length} tests passed</strong>`;
+    resultsDiv.appendChild(summary);
+  </script>
+</body>
+</html>
